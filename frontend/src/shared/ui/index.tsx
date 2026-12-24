@@ -404,6 +404,33 @@ export function Dialog({
     </dialog>
   );
 }
+export function useConfirmation() {
+  const t = useT();
+  const command = useAction();
+  const [confirmation, confirm] = useState<{
+    title: string;
+    text: string;
+    action: () => Promise<unknown>;
+  } | null>(null);
+  const close = () => confirm(null);
+  async function submit() {
+    if (confirmation && (await command.run(confirmation.action))) close();
+  }
+  const dialog = (
+    <Dialog open={confirmation !== null} title={confirmation?.title ?? ''} onClose={close}>
+      <p className="text-muted">{confirmation?.text}</p>
+      <div className="mt-5 flex justify-end gap-2">
+        <Button onClick={close}>{t('cancel')}</Button>
+        <Button primary disabled={command.busy} onClick={() => void submit()}>
+          {t('gui.settings.confirm_btn')}
+        </Button>
+      </div>
+      <ActionResult action={command} />
+    </Dialog>
+  );
+  return { confirm, command, dialog };
+}
+
 export const dateTime = (value: string, compact = false) =>
   new Intl.DateTimeFormat(undefined, {
     ...(compact

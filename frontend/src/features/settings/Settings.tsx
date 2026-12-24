@@ -35,6 +35,7 @@ import {
   Input,
   Notice,
   useAction,
+  useConfirmation,
 } from '../../shared/ui/index';
 function Section({
   id,
@@ -281,12 +282,7 @@ export default function Settings({ auth }: { auth: AuthStatus }) {
     }
     previousSection.current = section;
   }, [section, compact, location.key]);
-  const [confirmation, setConfirmation] = useState<{
-    title: string;
-    text: string;
-    action: () => Promise<unknown>;
-  } | null>(null);
-  const command = useAction();
+  const { confirm, command, dialog } = useConfirmation();
   const dirty = autosave.pending || autosave.busy;
   return (
     <div className="flex max-w-5xl flex-col gap-6 lg:gap-8">
@@ -355,7 +351,7 @@ export default function Settings({ auth }: { auth: AuthStatus }) {
           <Button
             disabled={!connected || command.busy || !data}
             onClick={() =>
-              setConfirmation({
+              confirm({
                 title: t('gui.settings.clear_all_cache'),
                 text: t('accounts_cache_help', {
                   name:
@@ -376,7 +372,7 @@ export default function Settings({ auth }: { auth: AuthStatus }) {
               className="mt-3"
               disabled={!accounts.connected || command.busy}
               onClick={() =>
-                setConfirmation({
+                confirm({
                   title: t('shutdown'),
                   text: t('shutdown_help'),
                   action: () => request('/api/close', {}),
@@ -410,29 +406,7 @@ export default function Settings({ auth }: { auth: AuthStatus }) {
           </a>
         </div>
       </Section>
-      <Dialog
-        open={confirmation !== null}
-        title={confirmation?.title ?? ''}
-        onClose={() => setConfirmation(null)}
-      >
-        <p className="text-muted">{confirmation?.text}</p>
-        <div className="mt-5 flex justify-end gap-2">
-          <Button onClick={() => setConfirmation(null)}>{t('cancel')}</Button>
-          <Button
-            primary
-            disabled={command.busy}
-            onClick={() =>
-              void command.run(async () => {
-                await confirmation?.action();
-                setConfirmation(null);
-              })
-            }
-          >
-            {t('gui.settings.confirm_btn')}
-          </Button>
-        </div>
-        <ActionResult action={command} />
-      </Dialog>
+      {dialog}
     </div>
   );
 }

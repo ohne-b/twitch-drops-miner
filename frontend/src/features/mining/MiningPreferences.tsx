@@ -11,16 +11,7 @@ import { useT } from '../../shared/lib/i18n';
 import { GamePriorities } from './GamePriorities';
 import SearchPicker from '../../shared/ui/SearchPicker';
 import { lookupGames, useDirectorySearch } from './useDirectorySearch';
-import {
-  ActionResult,
-  Button,
-  Check,
-  Dialog,
-  Field,
-  HelpButton,
-  IconButton,
-  useAction,
-} from '../../shared/ui/index';
+import { Check, Field, HelpButton, IconButton, useConfirmation } from '../../shared/ui/index';
 
 export default function MiningPreferences() {
   const { data, connected, autosave, request } = useMiner();
@@ -75,12 +66,7 @@ export default function MiningPreferences() {
       });
     return () => controller.abort();
   }, [connected, data?.login.user_id, selectedNames]);
-  const [confirmation, setConfirmation] = useState<{
-    title: string;
-    text: string;
-    action: () => Promise<unknown>;
-  } | null>(null);
-  const command = useAction();
+  const { confirm, dialog } = useConfirmation();
   function addGame(name: string, metadata?: GameMetadata) {
     change('games_to_watch', (games) =>
       games.some((game) => gameKey(game) === gameKey(name)) ? games : [...games, name],
@@ -112,7 +98,7 @@ export default function MiningPreferences() {
       setGameError(t('gui.settings.multiple_games_found'));
       return;
     }
-    setConfirmation({
+    confirm({
       title: t('gui.settings.add_game'),
       text: t('gui.settings.manual_game_warning', { game: name }),
       action: async () => {
@@ -398,29 +384,7 @@ export default function MiningPreferences() {
           </div>
         </form>
       </section>
-      <Dialog
-        open={confirmation !== null}
-        title={confirmation?.title ?? ''}
-        onClose={() => setConfirmation(null)}
-      >
-        <p className="text-muted">{confirmation?.text}</p>
-        <div className="mt-5 flex justify-end gap-2">
-          <Button onClick={() => setConfirmation(null)}>{t('cancel')}</Button>
-          <Button
-            primary
-            disabled={command.busy}
-            onClick={() =>
-              void command.run(async () => {
-                await confirmation?.action();
-                setConfirmation(null);
-              })
-            }
-          >
-            {t('gui.settings.confirm_btn')}
-          </Button>
-        </div>
-        <ActionResult action={command} />
-      </Dialog>
+      {dialog}
     </div>
   );
 }
