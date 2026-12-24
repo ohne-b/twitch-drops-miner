@@ -22,7 +22,6 @@ const Context = createContext<{
   data: Snapshot | null;
   connected: boolean;
   incompatible: boolean;
-  historyRevision: number;
   autosave: ReturnType<typeof useAutosave>;
   countdown: ReturnType<typeof useProgressCountdown>;
 }>({
@@ -31,7 +30,6 @@ const Context = createContext<{
   data: null,
   connected: false,
   incompatible: false,
-  historyRevision: 0,
   autosave: null as unknown as ReturnType<typeof useAutosave>,
   countdown: null,
 });
@@ -93,7 +91,6 @@ export function MinerProvider({
         data: state.data,
         connected: state.hydrated,
         incompatible: state.incompatible,
-        historyRevision: state.data?.history_clear_revision ?? 0,
         autosave,
         countdown,
       }}
