@@ -8,6 +8,55 @@ pub(super) enum ClaimOutcome {
 }
 
 impl Mining {
+    pub(super) async fn schedule_claim(
+        &mut self,
+        settings: &Settings,
+        now: Instant,
+        wall: chrono::DateTime<Utc>,
+    ) -> bool {
+        let user_id = self.client.user_id;
+        let due = |id: &str| self.claim_retry.get(id).is_none_or(|at| now >= *at);
+        let receipts = self.journal.lock().await;
+        let candidate = self
+            .campaigns
+            .iter()
+            .filter(|c| !c.upcoming(wall))
+            .flat_map(|c| c.drops.iter().map(move |d| (c, d)))
+            .find(|(c, d)| {
+                d.can_claim(c.ends_at, wall)
+                    && !receipts.acknowledged(user_id, d, c.linked)
+                    && due(&d.id)
+            })
+            .map(|(c, d)| PendingClaim::new(user_id, c, d, settings))
+            .or_else(|| {
+                self.pending_claims
+                    .iter()
+                    .find(|p| wall < p.retry_until && due(&p.entry.id))
+                    .cloned()
+            });
+        let Some(pending) = candidate else {
+            return false;
+        };
+        let id = pending.entry.id.clone();
+        let announce = !receipts.settled(user_id, &id);
+        drop(receipts);
+
+        let attempted_at = pending.entry.claimed_at;
+        let client = self.client.clone();
+        let app = self.app.clone();
+        let journal = self.journal.clone();
+        self.spawn(JobKind::Claim, async move {
+            let result = claim(&app, &client, &journal, pending).await;
+            Job::Claim {
+                id,
+                announce,
+                attempted_at,
+                result,
+            }
+        });
+        true
+    }
+
     pub(super) async fn recover_claims(
         &mut self,
         awards: &HashMap<String, chrono::DateTime<Utc>>,
