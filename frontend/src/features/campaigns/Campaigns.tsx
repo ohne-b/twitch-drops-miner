@@ -138,7 +138,8 @@ export default function Campaigns() {
   const [filterDraft, setFilterDraft] = useState<{ key: string; filters: Filters } | null>(null);
   const historyTab = ['history', 'finished'].includes(params.get('tab') ?? '');
   useEffect(() => setPopover(null), [historyTab, detailId]);
-  const history = useHistory(historyTab || !!detailId);
+  const needsHistory = historyTab || !!detailId;
+  const history = useHistory(needsHistory);
   const action = useAction();
   if (!data) return <Empty title={t('loading')} />;
   const filters =
@@ -156,21 +157,28 @@ export default function Campaigns() {
   const search = params.get('q') ?? '';
 
   const sort = campaignSorts.find((value) => value === params.get('sort')) ?? 'default';
-  const groups = groupHistory(history.entries, data.campaigns);
-  const available = data.campaigns.filter((campaign) => !campaign.finished && !campaign.expired);
-  const total = historyTab ? groups.length : available.length;
-  const campaigns = available
-    .filter((campaign) =>
-      matchesCampaign(campaign, filters, search, isSelected(campaign.game_name)),
-    )
-    .sort((a, b) => campaignOrder(a, b, sort));
-  const historical = groups
-    .filter((group) => matchesHistory(group, filters.game_name_search, search))
-    .sort((a, b) => historyOrder(a, b, sort));
+  const groups = needsHistory ? groupHistory(history.entries, data.campaigns) : [];
+  const catalog = historyTab
+    ? data.campaigns
+    : data.campaigns.filter((campaign) => !campaign.finished && !campaign.expired);
+  const campaigns = historyTab
+    ? []
+    : catalog
+        .filter((campaign) =>
+          matchesCampaign(campaign, filters, search, isSelected(campaign.game_name)),
+        )
+        .sort((a, b) => campaignOrder(a, b, sort));
+  const historical = historyTab
+    ? groups
+        .filter((group) => matchesHistory(group, filters.game_name_search, search))
+        .sort((a, b) => historyOrder(a, b, sort))
+    : [];
+  const total = historyTab ? groups.length : catalog.length;
   const shown = historyTab ? historical.length : campaigns.length;
+  const pageCount = Math.ceil(shown / 25);
   const page = Math.min(
     Math.max(0, Math.trunc(Number(params.get('page'))) || 0),
-    Math.max(0, Math.ceil((historyTab ? historical : campaigns).length / 25) - 1),
+    Math.max(0, pageCount - 1),
   );
   function setQuery(key: string, value: string) {
     const next = new URLSearchParams(currentParams);
@@ -222,7 +230,7 @@ export default function Campaigns() {
   };
   const games = [
     ...new Set([
-      ...(historyTab ? data.campaigns : available).map((campaign) => campaign.game_name),
+      ...catalog.map((campaign) => campaign.game_name),
       ...(historyTab ? history.entries.map((entry) => entry.game) : []),
       ...filters.game_name_search,
     ]),
@@ -256,7 +264,7 @@ export default function Campaigns() {
               </Link>
             ))}
           </nav>
-          {(historyTab ? historical : campaigns).length > 25 && (
+          {pageCount > 1 && (
             <nav
               className="campaign-pages flex shrink-0 items-center justify-center gap-1"
               aria-label={t('campaign_pages')}
@@ -268,12 +276,12 @@ export default function Campaigns() {
                 onClick={() => setQuery('page', String(page - 1))}
               />
               <span className="muted whitespace-nowrap tabular-nums">
-                {page + 1} / {Math.ceil((historyTab ? historical : campaigns).length / 25)}
+                {page + 1} / {pageCount}
               </span>
               <IconButton
                 path={mdiChevronRight}
                 label={t('gui.history.next')}
-                disabled={(page + 1) * 25 >= (historyTab ? historical : campaigns).length}
+                disabled={page + 1 >= pageCount}
                 onClick={() => setQuery('page', String(page + 1))}
               />
             </nav>
@@ -530,11 +538,11 @@ export default function Campaigns() {
                 )
               : !campaigns.length && (
                   <Empty
-                    title={t(available.length ? 'no_matches' : 'no_available_campaigns')}
+                    title={t(catalog.length ? 'no_matches' : 'no_available_campaigns')}
                     detail={t('campaign_empty_help')}
                   >
                     {filters.hide_selected_games &&
-                      available.some(
+                      catalog.some(
                         (campaign) =>
                           isSelected(campaign.game_name) &&
                           matchesCampaign(
