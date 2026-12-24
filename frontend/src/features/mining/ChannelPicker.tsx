@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { mdiPlus, mdiPlayCircleOutline, mdiReload } from '@mdi/js';
 import { useMiner } from '../../app/MinerProvider';
 import { useT } from '../../shared/lib/i18n';
@@ -6,7 +6,7 @@ import type { ChannelSearchResult } from '../../shared/lib/types';
 import { IconButton, Input, Notice, useAction } from '../../shared/ui';
 import SearchPicker from '../../shared/ui/SearchPicker';
 import { useDirectorySearch } from './useDirectorySearch';
-import { viewportBounds } from '../../shared/ui/viewport';
+import { useAnchoredPopover } from '../../shared/ui/AnchoredPopover';
 
 export default function ChannelPicker({
   open,
@@ -19,12 +19,8 @@ export default function ChannelPicker({
 }) {
   const { data, connected, request } = useMiner();
   const t = useT();
-  const id = useId();
-  const trigger = useRef<HTMLButtonElement>(null);
-  const popup = useRef<HTMLDivElement>(null);
   const form = useRef<HTMLFormElement>(null);
   const opening = useRef(0);
-  const [native] = useState(() => typeof HTMLElement.prototype.showPopover === 'function');
   const [channel, setChannel] = useState('');
   const [minutes, setMinutes] = useState('');
   const close = useCallback(() => onOpenChange(false), [onOpenChange]);
@@ -42,69 +38,15 @@ export default function ChannelPicker({
   const disabled = !connected || !data?.login.user_id || busy;
   const error = action.error || data?.manual_mode.error;
 
-  function position() {
-    const anchor = trigger.current!.getBoundingClientRect();
-    const { left, top, right, bottom } = viewportBounds();
-    if (anchor.bottom <= top || anchor.top >= bottom) return close();
-    const width = Math.min(360, right - left);
-    const below = Math.max(0, bottom - anchor.bottom - 4);
-    const above = Math.max(0, anchor.top - top - 4);
-    const upward = below < 240 && above > below;
-    Object.assign(popup.current!.style, {
-      left: `${Math.max(left, Math.min(anchor.right - width, right - width))}px`,
-      width: `${width}px`,
-      maxHeight: `${Math.min(420, upward ? above : below)}px`,
-      top: `${upward ? anchor.top - 4 : anchor.bottom + 4}px`,
-      transform: upward ? 'translateY(-100%)' : '',
-    });
-  }
-  useLayoutEffect(() => {
-    if (open) position();
+  const { id, trigger, popup, native } = useAnchoredPopover(open, close, {
+    maxWidth: 360,
+    maxHeight: 420,
+    flipBelow: 240,
   });
   useLayoutEffect(() => {
     opening.current++;
-    const element = popup.current!;
-    if (!open) {
-      if (native) element.hidePopover();
-      return;
-    }
-    position();
-    if (native) element.showPopover();
-    element.querySelector('input')?.focus({ preventScroll: true });
-    function dismiss(event: PointerEvent | FocusEvent) {
-      if (
-        !element.contains(event.target as Node) &&
-        !trigger.current?.contains(event.target as Node)
-      )
-        close();
-    }
-    function escape(event: KeyboardEvent) {
-      if (event.key !== 'Escape' || event.isComposing) return;
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-      trigger.current?.focus({ preventScroll: true });
-    }
-    const observer = new ResizeObserver(position);
-    observer.observe(trigger.current!);
-    document.addEventListener('pointerdown', dismiss);
-    document.addEventListener('focusin', dismiss);
-    document.addEventListener('keydown', escape, true);
-    document.addEventListener('scroll', position, true);
-    window.addEventListener('resize', position);
-    window.visualViewport?.addEventListener('resize', position);
-    window.visualViewport?.addEventListener('scroll', position);
-    return () => {
-      observer.disconnect();
-      document.removeEventListener('pointerdown', dismiss);
-      document.removeEventListener('focusin', dismiss);
-      document.removeEventListener('keydown', escape, true);
-      document.removeEventListener('scroll', position, true);
-      window.removeEventListener('resize', position);
-      window.visualViewport?.removeEventListener('resize', position);
-      window.visualViewport?.removeEventListener('scroll', position);
-    };
-  }, [open, native, close]);
+    if (open) popup.current?.querySelector('input')?.focus({ preventScroll: true });
+  }, [open, popup]);
 
   async function mine(value: string) {
     if (disabled || !value.trim() || !form.current?.reportValidity()) return;

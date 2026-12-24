@@ -2,31 +2,11 @@ import { Icon } from '@mdi/react';
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { viewportBounds } from './viewport';
 
-export default function AnchoredPopover({
-  label,
-  icon,
-  open,
-  active = false,
-  count,
-  maxHeight = Infinity,
-  onToggle,
-  onClose,
-  children,
-  triggerContent,
-  triggerClass = 'icon-button',
-}: {
-  label: string;
-  icon: string;
-  open: boolean;
-  active?: boolean;
-  count?: number;
-  maxHeight?: number;
-  onToggle: () => void;
-  onClose: () => void;
-  children: ReactNode;
-  triggerContent?: ReactNode;
-  triggerClass?: string;
-}) {
+export function useAnchoredPopover(
+  open: boolean,
+  onClose: () => void,
+  { maxWidth, maxHeight, flipBelow }: { maxWidth: number; maxHeight: number; flipBelow: number },
+) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
@@ -39,10 +19,10 @@ export default function AnchoredPopover({
       onClose();
       return;
     }
-    const width = Math.min(320, right - left);
+    const width = Math.min(maxWidth, right - left);
     const below = Math.max(0, bottom - anchor.bottom - 4);
     const above = Math.max(0, anchor.top - top - 4);
-    const upward = below < 160 && above > below;
+    const upward = below < flipBelow && above > below;
     Object.assign(popup.current!.style, {
       left: `${Math.max(left, Math.min(anchor.right - width, right - width))}px`,
       width: `${width}px`,
@@ -61,7 +41,6 @@ export default function AnchoredPopover({
       element.hidePopover?.();
       return;
     }
-    position();
     element.showPopover?.();
     function dismiss(event: PointerEvent | FocusEvent) {
       if (
@@ -96,7 +75,41 @@ export default function AnchoredPopover({
       window.visualViewport?.removeEventListener('resize', position);
       window.visualViewport?.removeEventListener('scroll', position);
     };
-  }, [open, onClose, maxHeight]);
+  }, [open, onClose, maxWidth, maxHeight, flipBelow]);
+
+  return { id, trigger, popup, native };
+}
+
+export default function AnchoredPopover({
+  label,
+  icon,
+  open,
+  active = false,
+  count,
+  maxHeight = Infinity,
+  onToggle,
+  onClose,
+  children,
+  triggerContent,
+  triggerClass = 'icon-button',
+}: {
+  label: string;
+  icon: string;
+  open: boolean;
+  active?: boolean;
+  count?: number;
+  maxHeight?: number;
+  onToggle: () => void;
+  onClose: () => void;
+  children: ReactNode;
+  triggerContent?: ReactNode;
+  triggerClass?: string;
+}) {
+  const { id, trigger, popup, native } = useAnchoredPopover(open, onClose, {
+    maxWidth: 320,
+    maxHeight,
+    flipBelow: 160,
+  });
 
   return (
     <>
