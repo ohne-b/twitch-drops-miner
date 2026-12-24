@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::{
     config::{MiningPriorityMode, Settings},
     dto::*,
-    policy::DropPolicy,
+    policy::{DropPolicy, WatchPriority},
 };
 
 pub const MAX_ESTIMATED_MINUTES: u32 = 15;
@@ -488,7 +488,7 @@ impl Campaign {
         settings: &Settings,
         now: DateTime<Utc>,
         policy: &DropPolicy,
-    ) -> HashMap<String, crate::policy::WatchPriority> {
+    ) -> HashMap<String, WatchPriority> {
         if settings.mining_priority_mode == MiningPriorityMode::Manual
             || !settings.selected(&self.game.name)
             || !self.active(now)
@@ -507,6 +507,19 @@ impl Campaign {
         })
     }
 
+    fn eligible_priorities<'a>(
+        &self,
+        now: DateTime<Utc>,
+        policy: &DropPolicy,
+        deadlines: &'a HashMap<String, WatchPriority>,
+    ) -> impl Iterator<Item = &'a WatchPriority> + Clone {
+        self.drops.iter().filter_map(move |drop| {
+            let priority = deadlines.get(&drop.id)?;
+            self.drop_eligible(drop, policy, now, now + Duration::nanoseconds(1))
+                .then_some(priority)
+        })
+    }
+
     pub fn mining_priority(&self, settings: &Settings, now: DateTime<Utc>) -> MiningPriority {
         let priority = settings.game_priority(Some(&self.game.name));
         if priority == usize::MAX {
@@ -516,12 +529,8 @@ impl Campaign {
             let policy = self.mining_policy(settings, now);
             let deadlines = self.priority_deadlines(settings, now, &policy);
             if let Some(deadline) = self
-                .drops
-                .iter()
-                .filter(|drop| {
-                    self.drop_eligible(drop, &policy, now, now + Duration::nanoseconds(1))
-                })
-                .filter_map(|drop| deadlines.get(&drop.id).map(|priority| priority.deadline))
+                .eligible_priorities(now, &policy, &deadlines)
+                .map(|p| p.deadline)
                 .min()
             {
                 return MiningPriority::Deadline(deadline, priority);
@@ -709,48 +718,54 @@ impl Campaign {
     }
 
     pub fn priority_context(&self, settings: &Settings, now: DateTime<Utc>) -> PriorityContext {
-        match self.mining_priority(settings, now) {
-            MiningPriority::Deadline(deadline, _) => {
-                let policy = self.mining_policy(settings, now);
-                let deadlines = self.priority_deadlines(settings, now, &policy);
-                PriorityContext {
-                    reason: if settings.mining_priority_mode == MiningPriorityMode::ShortEvents {
-                        PriorityReason::ShortEvent
-                    } else {
-                        PriorityReason::EndingSoonest
-                    },
-                    deadline: Some(deadline),
-                    target_ids: {
-                        let mut targets: Vec<_> = self
-                            .drops
-                            .iter()
-                            .filter(|drop| {
-                                self.drop_eligible(
-                                    drop,
-                                    &policy,
-                                    now,
-                                    now + Duration::nanoseconds(1),
-                                )
-                            })
-                            .filter_map(|drop| deadlines.get(&drop.id))
-                            .filter(|priority| priority.deadline == deadline)
-                            .flat_map(|priority| priority.targets.clone())
-                            .collect();
-                        targets.sort();
-                        targets.dedup();
-                        targets
-                    },
-                }
-            }
-            MiningPriority::Automatic(_) => PriorityContext {
-                reason: if self.mining_policy(settings, now).mineable.is_empty() {
+        if settings.mining_priority_mode == MiningPriorityMode::Manual
+            && settings.selected(&self.game.name)
+        {
+            return PriorityContext::default();
+        }
+        let policy = self.mining_policy(settings, now);
+        let deadlines = self.priority_deadlines(settings, now, &policy);
+        self.priority_context_for(settings, now, &policy, &deadlines)
+    }
+
+    fn priority_context_for(
+        &self,
+        settings: &Settings,
+        now: DateTime<Utc>,
+        policy: &DropPolicy,
+        deadlines: &HashMap<String, WatchPriority>,
+    ) -> PriorityContext {
+        if !settings.selected(&self.game.name) {
+            return PriorityContext {
+                reason: if policy.mineable.is_empty() {
                     PriorityReason::NotSelected
                 } else {
                     PriorityReason::AutomaticReward
                 },
                 ..Default::default()
+            };
+        }
+        if deadlines.is_empty() {
+            return PriorityContext::default();
+        }
+        let eligible = self.eligible_priorities(now, policy, deadlines);
+        let Some(deadline) = eligible.clone().map(|p| p.deadline).min() else {
+            return PriorityContext::default();
+        };
+        let mut target_ids: Vec<_> = eligible
+            .filter(|p| p.deadline == deadline)
+            .flat_map(|p| p.targets.iter().cloned())
+            .collect();
+        target_ids.sort();
+        target_ids.dedup();
+        PriorityContext {
+            reason: if settings.mining_priority_mode == MiningPriorityMode::ShortEvents {
+                PriorityReason::ShortEvent
+            } else {
+                PriorityReason::EndingSoonest
             },
-            _ => PriorityContext::default(),
+            deadline: Some(deadline),
+            target_ids,
         }
     }
 
@@ -809,7 +824,7 @@ impl Campaign {
                 .iter()
                 .position(|game| crate::config::fold(game) == crate::config::fold(&self.game.name))
                 .map(|rank| rank + 1),
-            priority: self.priority_context(settings, now),
+            priority: self.priority_context_for(settings, now, &mining_policy, &deadlines),
             allowed_channels: self
                 .allowed_channels
                 .iter()
@@ -932,7 +947,7 @@ pub fn wanted_items(
             continue;
         }
         let entry = WantedCampaign {
-            priority: campaign.priority_context(settings, now),
+            priority: campaign.priority_context_for(settings, now, &policy, &deadlines),
             id: campaign.id.clone(),
             name: campaign.name.clone(),
             url: campaign.url(),
