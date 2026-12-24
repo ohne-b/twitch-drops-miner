@@ -229,7 +229,7 @@ function ReleaseNotice({ disabled }: { disabled: boolean }) {
   );
 }
 
-function SettingsContent({ auth }: { auth: AuthStatus }) {
+export default function Settings({ auth }: { auth: AuthStatus }) {
   const { data, connected, autosave, request: scopedRequest } = useMiner();
   const accounts = useAccounts();
   const t = useT();
@@ -435,7 +435,4 @@ function SettingsContent({ auth }: { auth: AuthStatus }) {
       </Dialog>
     </div>
   );
-}
-export default function Settings({ auth }: { auth: AuthStatus }) {
-  return <SettingsContent auth={auth} />;
 }

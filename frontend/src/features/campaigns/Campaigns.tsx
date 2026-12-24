@@ -1,6 +1,5 @@
 import { Link } from '../../app/accountNavigation';
 import { CampaignDetail } from './CampaignDetail';
-import FilterPopover from './FilterPopover';
 import { displayFilters, writeFilters } from './query';
 import { Icon } from '@mdi/react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -22,6 +21,7 @@ import {
 } from '@mdi/js';
 import { useAccountState } from '../../app/accounts';
 import { useMiner } from '../../app/MinerProvider';
+import AnchoredPopover from '../../shared/ui/AnchoredPopover';
 import { InventoryRefreshButton } from '../../shared/ui/InventoryRefreshButton';
 import { useT } from '../../shared/lib/i18n';
 import type { Campaign as CampaignData, Filters } from '../../shared/lib/types';
@@ -292,7 +292,7 @@ export default function Campaigns() {
             />
           </div>
           <div className="campaign-controls flex items-center justify-end gap-2">
-            <FilterPopover
+            <AnchoredPopover
               icon={mdiGamepadVariantOutline}
               label={t('games')}
               maxHeight={360}
@@ -347,9 +347,9 @@ export default function Campaigns() {
                   {t('all_games')}
                 </Button>
               </div>
-            </FilterPopover>
+            </AnchoredPopover>
             {!historyTab && (
-              <FilterPopover
+              <AnchoredPopover
                 icon={mdiFilterOutline}
                 label={t('filters')}
                 open={popover === 'filters'}
@@ -406,7 +406,7 @@ export default function Campaigns() {
                     {t('clear_filters')}
                   </Button>
                 </div>
-              </FilterPopover>
+              </AnchoredPopover>
             )}
             <div
               className="icon-button"

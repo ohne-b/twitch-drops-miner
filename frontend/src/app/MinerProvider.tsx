@@ -16,11 +16,6 @@ import { useAutosave } from './useAutosave';
 import { useProgressCountdown } from './useProgressCountdown';
 import { initialState, reducer } from './reducer';
 
-export function upsert<T extends { id: string | number }>(items: T[], item: T): T[] {
-  return items.some((current) => current.id === item.id)
-    ? items.map((current) => (current.id === item.id ? item : current))
-    : [...items, item];
-}
 const Context = createContext<{
   request: ReturnType<typeof accountRequest>;
   accountId: string | null;
