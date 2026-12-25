@@ -218,7 +218,8 @@ embed it and run without a build tool/runtime companion. Production builds never
   to Accounts settings. Use the switcher and table when more accounts are added. Dialog help
   uses the existing anchored desktop placement with content-sized height to avoid clipping;
   retain viewport placement on phones and browsers without anchor positioning.
-  Bulk actions stay quiet on success; show only failures for retained accounts with a retry action.
+  Bulk actions stay quiet on success. Show only failures for retained accounts. Retry the
+  action that produced those failures, even if a later request was rejected.
   Put explanatory text in the existing info popover,
   keeping errors and destructive-action confirmations visible.
 - Desktop tray actions distinguish the viewed account from all accounts and capture revisions.

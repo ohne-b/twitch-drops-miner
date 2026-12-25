@@ -36,6 +36,10 @@ import { accountName, accountStatus } from './AccountSwitcher';
 import AccountIdentity, { AccountBadges } from './Account';
 import AccountLogin from './AccountLogin';
 
+type BulkAction =
+  | { action: 'pause'; paused: boolean }
+  | { action: 'copy_preferences'; source: string; auto_claim: boolean };
+
 export default function Accounts() {
   const { overview, selected, connected, action, select } = useAccounts();
   const { data } = useMiner();
@@ -43,9 +47,7 @@ export default function Accounts() {
   const t = useT();
   const command = useAction();
   const [checked, setChecked] = useState<string[]>([]);
-  const [result, setResult] = useState<BulkResult | null>(null);
-  const [retryPause, setRetryPause] = useState<boolean | null>(null);
-  const [retryCopy, setRetryCopy] = useState<{ source: string; autoClaim: boolean } | null>(null);
+  const [bulk, setBulk] = useState<(BulkResult & { request: BulkAction }) | null>(null);
   const [menu, setMenu] = useState<AccountSummary | null>(null);
   const [operation, setOperation] = useState<'rename' | 'sign_out' | 'remove' | 'associate' | null>(
     null,
@@ -72,40 +74,28 @@ export default function Accounts() {
   );
   const targets = accounts.filter((account) => checked.includes(account.id));
   const disabled = !connected || command.busy;
+  const byId = new Map(accounts.map((account) => [account.id, account]));
   const failures =
-    result?.results.filter(
-      (result) => !result.ok && accounts.some((account) => account.id === result.id),
-    ) ?? [];
-  async function pause(paused: boolean, ids = checked) {
-    setRetryPause(paused);
-    setRetryCopy(null);
-    await command.run(async () =>
-      setResult(
-        await action<BulkResult>({
-          action: 'pause',
-          paused,
-          targets: accounts.filter((account) => ids.includes(account.id)).map(accountTarget),
-        }),
-      ),
-    );
-  }
-  async function copyPreferences(sourceId: string, autoClaim: boolean, ids = checked) {
-    const source = accounts.find((account) => account.id === sourceId);
-    setRetryPause(null);
-    setRetryCopy({ source: sourceId, autoClaim });
-    await command.run(async () => {
-      if (!source || source.unavailable) throw new ApiError(409, 'accounts_unavailable');
-      setResult(
-        await action<BulkResult>({
-          action: 'copy_preferences',
+    bulk?.results.flatMap(({ id, ok, error }) => {
+      const account = byId.get(id);
+      return !ok && account ? [{ account, error }] : [];
+    }) ?? [];
+  function runBulk(request: BulkAction, recipients = targets) {
+    return command.run(async () => {
+      let result: BulkResult;
+      if (request.action === 'pause') {
+        result = await action({ ...request, targets: recipients.map(accountTarget) });
+      } else {
+        const source = byId.get(request.source);
+        if (!source || source.unavailable) throw new ApiError(409, 'accounts_unavailable');
+        result = await action({
+          ...request,
           source: accountTarget(source),
-          auto_claim: autoClaim,
-          targets: accounts
-            .filter((account) => ids.includes(account.id) && account.id !== sourceId)
-            .map(accountTarget),
-        }),
-      );
-      setCopy(false);
+          targets: recipients.filter((account) => account.id !== source.id).map(accountTarget),
+        });
+        setCopy(false);
+      }
+      setBulk({ request, results: result.results });
     });
   }
   async function login(account?: AccountSummary) {
@@ -221,13 +211,13 @@ export default function Accounts() {
                   path={mdiPause}
                   label={t('accounts_pause')}
                   disabled={disabled}
-                  onClick={() => void pause(true)}
+                  onClick={() => void runBulk({ action: 'pause', paused: true })}
                 />
                 <IconButton
                   path={mdiPlay}
                   label={t('accounts_resume')}
                   disabled={disabled}
-                  onClick={() => void pause(false)}
+                  onClick={() => void runBulk({ action: 'pause', paused: false })}
                 />
                 <IconButton
                   path={mdiContentCopy}
@@ -235,8 +225,7 @@ export default function Accounts() {
                   disabled={disabled || accounts.length < 2}
                   onClick={() => {
                     command.clear();
-                    setResult(null);
-                    setRetryPause(null);
+                    setBulk(null);
                     setCopySource(
                       sources.find((account) => account.id === selected)?.id ??
                         sources[0]?.id ??
@@ -316,43 +305,27 @@ export default function Accounts() {
         </p>
       )}
       <ActionResult action={command} />
-      {!!failures.length && (
+      {bulk && !!failures.length && (
         <div className="space-y-2" role="status">
           <ul className="space-y-1 text-[13px]">
-            {failures.map((failure) => (
-              <li key={failure.id}>
-                {accountName(
-                  accounts.find((account) => account.id === failure.id) ??
-                    ({ label: failure.id } as AccountSummary),
-                )}
-                :{' '}
-                {t(
-                  failure.error === 'settings_conflict'
-                    ? 'settings_conflict'
-                    : 'accounts_action_failed',
-                )}
+            {failures.map(({ account, error }) => (
+              <li key={account.id}>
+                {accountName(account)}:{' '}
+                {t(error === 'settings_conflict' ? 'settings_conflict' : 'accounts_action_failed')}
               </li>
             ))}
           </ul>
-          {(retryPause !== null || retryCopy) && (
-            <Button
-              disabled={disabled}
-              onClick={() =>
-                void (retryCopy
-                  ? copyPreferences(
-                      retryCopy.source,
-                      retryCopy.autoClaim,
-                      failures.map((failure) => failure.id),
-                    )
-                  : pause(
-                      retryPause!,
-                      failures.map((failure) => failure.id),
-                    ))
-              }
-            >
-              {t('accounts_retry_failed')}
-            </Button>
-          )}
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              void runBulk(
+                bulk.request,
+                failures.map(({ account }) => account),
+              )
+            }
+          >
+            {t('accounts_retry_failed')}
+          </Button>
         </div>
       )}
       {data?.login.user_id && (
@@ -527,7 +500,13 @@ export default function Accounts() {
               disabled={
                 disabled || !validSource || !targets.some((account) => account.id !== copySource)
               }
-              onClick={() => void copyPreferences(copySource, copyAutoClaim)}
+              onClick={() =>
+                void runBulk({
+                  action: 'copy_preferences',
+                  source: copySource,
+                  auto_claim: copyAutoClaim,
+                })
+              }
             >
               {t('accounts_copy')}
             </Button>
