@@ -44,6 +44,8 @@ struct Cursor {
     last_date: i64,
 }
 
+const PICKER_PAGE_SIZE: usize = 5;
+
 struct Picker {
     nonce: String,
     created: i64,
@@ -53,6 +55,25 @@ struct Picker {
 enum Selection {
     Account(String),
     Page(usize),
+}
+
+fn private_owner_interaction(owner: i64, actor: &Value, message: &Value) -> bool {
+    owner > 0
+        && actor["id"].as_i64() == Some(owner)
+        && actor["is_bot"] == false
+        && message["chat"]["id"].as_i64() == Some(owner)
+        && message["chat"]["type"] == "private"
+        && [
+            "forward_origin",
+            "forward_date",
+            "forward_from",
+            "sender_chat",
+            "via_bot",
+            "edit_date",
+            "business_connection_id",
+        ]
+        .iter()
+        .all(|key| message.get(key).is_none())
 }
 
 impl Picker {
@@ -68,30 +89,15 @@ impl Picker {
         let id = callback["id"].as_str()?;
         let data = callback["data"].as_str()?;
         let bot_id = token.split_once(':')?.0.parse::<u64>().ok()?;
-        if owner <= 0
+        if !private_owner_interaction(owner, &callback["from"], message)
             || now < self.created
             || now - self.created > 120
             || id.is_empty()
             || id.len() > 128
             || id.chars().any(char::is_control)
             || data.len() > 64
-            || callback["from"]["id"].as_i64() != Some(owner)
-            || callback["from"]["is_bot"] != false
-            || message["chat"]["id"].as_i64() != Some(owner)
-            || message["chat"]["type"] != "private"
             || message["from"]["id"].as_u64() != Some(bot_id)
             || message["from"]["is_bot"] != true
-            || [
-                "forward_origin",
-                "forward_date",
-                "forward_from",
-                "sender_chat",
-                "via_bot",
-                "edit_date",
-                "business_connection_id",
-            ]
-            .iter()
-            .any(|key| message.get(key).is_some())
             || callback.get("inline_message_id").is_some()
         {
             return None;
@@ -105,7 +111,7 @@ impl Picker {
             "a" if self.accounts.iter().any(|id| id == value) => Selection::Account(value.into()),
             "p" => {
                 let page = value.parse::<usize>().ok()?;
-                if page >= self.accounts.len().div_ceil(5) {
+                if page >= self.accounts.len().div_ceil(PICKER_PAGE_SIZE) {
                     return None;
                 }
                 Selection::Page(page)
@@ -138,31 +144,16 @@ fn text(key: &str, args: &[(&str, &str)]) -> String {
 }
 
 fn command(update: &Value, owner: i64, started: i64, now: i64) -> Option<Command> {
-    let m = update.get("message")?;
-    let date = m["date"].as_i64()?;
-    if owner <= 0
-        || m["chat"]["id"].as_i64() != Some(owner)
-        || m["chat"]["type"] != "private"
-        || m["from"]["id"].as_i64() != Some(owner)
-        || m["from"]["is_bot"] != false
+    let message = update.get("message")?;
+    let date = message["date"].as_i64()?;
+    if !private_owner_interaction(owner, &message["from"], message)
         || date < started
         || date > now + 5
         || date < now - 120
-        || [
-            "forward_origin",
-            "forward_date",
-            "forward_from",
-            "sender_chat",
-            "via_bot",
-            "edit_date",
-            "business_connection_id",
-        ]
-        .iter()
-        .any(|key| m.get(key).is_some())
     {
         return None;
     }
-    let input = m["text"].as_str()?;
+    let input = message["text"].as_str()?;
     if input.len() > 256 || input.chars().any(char::is_control) {
         return None;
     }
@@ -251,14 +242,14 @@ impl Session {
             *picker = None;
             return Ok(None);
         }
-        let pages = overview.accounts.len().div_ceil(5);
+        let pages = overview.accounts.len().div_ceil(PICKER_PAGE_SIZE);
         let page = page.min(pages - 1);
         let nonce = crate::random_hex::<8>().map_err(|_| AppError::Unavailable)?;
         let mut rows: Vec<Value> = overview
             .accounts
             .iter()
-            .skip(page * 5)
-            .take(5)
+            .skip(page * PICKER_PAGE_SIZE)
+            .take(PICKER_PAGE_SIZE)
             .map(|account| {
                 let label: String = account.name.chars().take(40).collect();
                 json!([{"text":label,"callback_data":format!("{nonce}:a:{}", account.id)}])

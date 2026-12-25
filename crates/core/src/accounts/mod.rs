@@ -26,24 +26,16 @@ use tokio::sync::{Mutex, RwLock, Semaphore, broadcast, mpsc, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 #[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error("{}", self.code())]
 pub enum Error {
-    #[error("account_not_found")]
     NotFound,
-    #[error("account_required")]
     Required,
-    #[error("account_busy")]
     Busy,
-    #[error("account_identity_mismatch")]
     Identity,
-    #[error("account_login_expired")]
     Expired,
-    #[error("account_storage")]
     Storage,
-    #[error("invalid_request")]
     Invalid,
-    #[error("settings_conflict")]
     Conflict,
-    #[error("shutting_down")]
     ShuttingDown,
 }
 
@@ -95,6 +87,16 @@ struct Entry {
     stopped: watch::Sender<bool>,
 }
 
+impl Entry {
+    fn new(app: Arc<Application>, commands: Option<mpsc::Receiver<CommandRequest>>) -> Self {
+        Self {
+            app,
+            commands,
+            stopped: watch::channel(true).0,
+        }
+    }
+}
+
 /// Owns account runtimes; selecting a view never changes which runtimes are active.
 pub struct AccountManager {
     pub primary: Arc<Application>,
@@ -144,19 +146,8 @@ impl AccountManager {
             primary.shutdown.cancel();
             failures.insert(PRIMARY.to_owned());
         }
-        entries.insert(
-            PRIMARY.into(),
-            Entry {
-                app: primary.clone(),
-                commands: None,
-                stopped: watch::channel(true).0,
-            },
-        );
-        for account in registry
-            .accounts
-            .iter()
-            .filter(|a| a.id != PRIMARY && !a.removed)
-        {
+        entries.insert(PRIMARY.into(), Entry::new(primary.clone(), None));
+        for account in registry.visible().filter(|a| a.id != PRIMARY) {
             let opened = (|| {
                 let data = Arc::new(DataDirectory::open(
                     data.path.join("accounts").join(&account.id),
@@ -170,14 +161,7 @@ impl AccountManager {
             })();
             match opened {
                 Ok((app, commands)) => {
-                    entries.insert(
-                        account.id.clone(),
-                        Entry {
-                            app,
-                            commands: Some(commands),
-                            stopped: watch::channel(true).0,
-                        },
-                    );
+                    entries.insert(account.id.clone(), Entry::new(app, Some(commands)));
                 }
                 Err(_) => {
                     failures.insert(account.id.clone());
@@ -285,6 +269,33 @@ impl AccountManager {
         Ok(self.overview().await)
     }
 
+    async fn open_entry(
+        self: &Arc<Self>,
+        id: &str,
+        data: Arc<DataDirectory>,
+    ) -> Result<Entry, Error> {
+        let connection = self.connection.read().await.0.clone();
+        let (app, commands) = Application::open_account(
+            data,
+            id.to_owned(),
+            self.telegram.clone(),
+            Some(&connection),
+        )
+        .map_err(|_| Error::Storage)?;
+        let _ = app.accounts.set(Arc::downgrade(self));
+        Ok(Entry::new(app, Some(commands)))
+    }
+
+    async fn install_entry(self: &Arc<Self>, mut entry: Entry) {
+        if self.started.load(std::sync::atomic::Ordering::Acquire) {
+            self.start_entry(&mut entry, std::time::Duration::ZERO);
+        }
+        self.entries
+            .write()
+            .await
+            .insert(entry.app.account_id.clone(), entry);
+    }
+
     fn start_entry(self: &Arc<Self>, entry: &mut Entry, delay: std::time::Duration) {
         let Some(commands) = entry.commands.take() else {
             return;
@@ -353,9 +364,8 @@ impl AccountManager {
             .registry
             .lock()
             .await
-            .accounts
-            .iter()
-            .find(|a| a.user_id == Some(user) && !a.removed)
+            .visible()
+            .find(|a| a.user_id == Some(user))
             .map(|a| a.id.clone())
             .ok_or(Error::NotFound)?;
         self.account(&id).await
@@ -377,7 +387,7 @@ impl AccountManager {
             .map(|(id, e)| (id.clone(), e.app.clone()))
             .collect();
         let mut accounts = vec![];
-        for account in registry.accounts.iter().filter(|a| !a.removed) {
+        for account in registry.visible() {
             let Some(app) = apps.get(&account.id) else {
                 accounts.push(Summary {
                     id: account.id.clone(),
@@ -443,16 +453,7 @@ impl AccountManager {
         if self.shutdown.is_cancelled() {
             return Err(Error::ShuttingDown);
         }
-        if !valid_id(id)
-            || !self
-                .registry
-                .lock()
-                .await
-                .find(id)
-                .is_some_and(|a| !a.removed)
-        {
-            return Err(Error::NotFound);
-        }
+        self.registry.lock().await.require_visible(id)?;
         if self.failures.read().await.contains(id) {
             return Err(Error::Storage);
         }
@@ -465,13 +466,15 @@ impl AccountManager {
     }
 
     pub async fn sole_account(&self) -> Result<Arc<Application>, Error> {
-        let registry = self.registry.lock().await;
-        let mut accounts = registry.accounts.iter().filter(|a| !a.removed);
-        let id = accounts.next().ok_or(Error::Required)?.id.clone();
-        if accounts.next().is_some() {
-            return Err(Error::Required);
-        }
-        drop(registry);
+        let id = {
+            let registry = self.registry.lock().await;
+            let mut accounts = registry.visible();
+            let account = accounts.next().ok_or(Error::Required)?;
+            if accounts.next().is_some() {
+                return Err(Error::Required);
+            }
+            account.id.clone()
+        };
         self.account(&id).await
     }
 
@@ -479,8 +482,8 @@ impl AccountManager {
         self.registry
             .lock()
             .await
-            .find(id)
-            .is_some_and(|a| !a.removed && !a.unassigned && a.user_id == Some(user_id))
+            .require_visible(id)
+            .is_ok_and(|a| !a.unassigned && a.user_id == Some(user_id))
     }
 
     async fn save_registry(&self, next: Registry) -> Result<(), Error> {

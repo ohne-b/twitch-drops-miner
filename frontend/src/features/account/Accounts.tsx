@@ -13,7 +13,6 @@ import {
 import {
   useAccounts,
   accountTarget,
-  validAccountLabel,
   type AccountSummary,
   type BulkResult,
 } from '../../app/accounts';
@@ -29,89 +28,85 @@ import {
   Empty,
   Field,
   IconButton,
-  Input,
   useAction,
 } from '../../shared/ui';
-import { accountName, accountStatus } from './AccountSwitcher';
-import AccountIdentity, { AccountBadges } from './Account';
+import AccountIdentity, { AccountBadges, AccountLabelField, AccountStatus } from './Account';
+import { accountName, validAccountLabel } from './profile';
 import AccountLogin from './AccountLogin';
+
+type BulkAction =
+  | { action: 'pause'; paused: boolean }
+  | { action: 'copy_preferences'; source: string; auto_claim: boolean };
+
+type AccountDialog = { account: AccountSummary } & (
+  | { operation: 'rename'; label: string }
+  | { operation: 'associate'; confirmed: boolean }
+  | { operation: 'sign_out' | 'remove' }
+);
+
+const confirmLabels = {
+  rename: 'accounts_save',
+  associate: 'accounts_sign_in',
+  sign_out: 'twitch_logout',
+  remove: 'accounts_remove',
+};
 
 export default function Accounts() {
   const { overview, selected, connected, action, select } = useAccounts();
   const { data } = useMiner();
   const accounts = overview?.accounts ?? [];
+  const single = accounts.length === 1 ? accounts[0] : undefined;
   const t = useT();
   const command = useAction();
-  const [checked, setChecked] = useState<string[]>([]);
-  const [result, setResult] = useState<BulkResult | null>(null);
-  const [retryPause, setRetryPause] = useState<boolean | null>(null);
-  const [retryCopy, setRetryCopy] = useState<{ source: string; autoClaim: boolean } | null>(null);
-  const [menu, setMenu] = useState<AccountSummary | null>(null);
-  const [operation, setOperation] = useState<'rename' | 'sign_out' | 'remove' | 'associate' | null>(
-    null,
-  );
-  const [label, setLabel] = useState('');
-  const [associate, setAssociate] = useState(false);
+  const [checked, setChecked] = useState(() => new Set<string>());
+  const [bulk, setBulk] = useState<(BulkResult & { request: BulkAction }) | null>(null);
+  const [menu, setMenu] = useState<AccountDialog | null>(null);
   const [loginOpen, setLoginOpen] = useState(false);
   const [copy, setCopy] = useState(false);
   const [copySource, setCopySource] = useState('');
   const [copyAutoClaim, setCopyAutoClaim] = useState(false);
+  const byId = new Map(accounts.map((account) => [account.id, account]));
   const sources = accounts.filter((account) => !account.unavailable);
-  const sourceIds = sources.map((account) => account.id).join(',');
-  const validSource = sources.some((account) => account.id === copySource);
+  const fallbackSource = sources[0]?.id ?? '';
+  const validSource = byId.get(copySource)?.unavailable === false;
   useEffect(() => {
-    if (copy && !validSource) setCopySource(sources[0]?.id ?? '');
-  }, [copy, copySource, sourceIds]);
-  const ids = accounts.map((account) => account.id).join(',');
-  useEffect(
-    () =>
-      setChecked((previous) =>
-        previous.filter((id) => accounts.some((account) => account.id === id)),
-      ),
-    [ids],
-  );
-  const targets = accounts.filter((account) => checked.includes(account.id));
+    if (copy && !validSource) setCopySource(fallbackSource);
+  }, [copy, validSource, fallbackSource]);
+  const targets = accounts.filter((account) => checked.has(account.id));
+  useEffect(() => {
+    if (targets.length !== checked.size) setChecked(new Set(targets.map((account) => account.id)));
+  }, [targets, checked.size]);
   const disabled = !connected || command.busy;
   const failures =
-    result?.results.filter(
-      (result) => !result.ok && accounts.some((account) => account.id === result.id),
-    ) ?? [];
-  async function pause(paused: boolean, ids = checked) {
-    setRetryPause(paused);
-    setRetryCopy(null);
-    await command.run(async () =>
-      setResult(
-        await action<BulkResult>({
-          action: 'pause',
-          paused,
-          targets: accounts.filter((account) => ids.includes(account.id)).map(accountTarget),
-        }),
-      ),
-    );
-  }
-  async function copyPreferences(sourceId: string, autoClaim: boolean, ids = checked) {
-    const source = accounts.find((account) => account.id === sourceId);
-    setRetryPause(null);
-    setRetryCopy({ source: sourceId, autoClaim });
-    await command.run(async () => {
-      if (!source || source.unavailable) throw new ApiError(409, 'accounts_unavailable');
-      setResult(
-        await action<BulkResult>({
-          action: 'copy_preferences',
+    bulk?.results.flatMap(({ id, ok, error }) => {
+      const account = byId.get(id);
+      return !ok && account ? [{ account, error }] : [];
+    }) ?? [];
+  function runBulk(request: BulkAction, recipients = targets) {
+    return command.run(async () => {
+      let result: BulkResult;
+      if (request.action === 'pause') {
+        result = await action({ ...request, targets: recipients.map(accountTarget) });
+      } else {
+        const source = byId.get(request.source);
+        if (!source || source.unavailable) throw new ApiError(409, 'accounts_unavailable');
+        result = await action({
+          ...request,
           source: accountTarget(source),
-          auto_claim: autoClaim,
-          targets: accounts
-            .filter((account) => ids.includes(account.id) && account.id !== sourceId)
-            .map(accountTarget),
-        }),
-      );
-      setCopy(false);
+          targets: recipients.filter((account) => account.id !== source.id).map(accountTarget),
+        });
+        setCopy(false);
+      }
+      setBulk({ request, results: result.results });
     });
   }
-  async function login(account?: AccountSummary) {
+  function openMenu(dialog: AccountDialog) {
+    command.clear();
+    setMenu(dialog);
+  }
+  async function login(account?: AccountSummary, associate = false) {
     if (account?.unassigned && !associate) {
-      setMenu(account);
-      setOperation('associate');
+      openMenu({ account, operation: 'associate', confirmed: false });
       return;
     }
     if (
@@ -119,24 +114,32 @@ export default function Accounts() {
         action({
           action: 'start_login',
           target: account?.id ?? null,
-          associate_existing: !!account?.unassigned,
+          associate_existing: associate,
         }),
       )
     ) {
       setMenu(null);
-      setOperation(null);
-      setAssociate(false);
       setLoginOpen(true);
     }
   }
-  function openMenu(account: AccountSummary, operation: 'rename' | 'sign_out' | 'remove') {
-    command.clear();
-    setMenu(account);
-    setOperation(operation);
-    setLabel(account.label);
-    setAssociate(false);
+  function submitMenu(dialog: AccountDialog) {
+    const { account, operation } = dialog;
+    if (operation === 'associate') return login(account, dialog.confirmed);
+    return command.run(async () => {
+      await action({
+        action: operation,
+        id: account.id,
+        ...(operation === 'rename' ? { label: dialog.label } : {}),
+      });
+      if (operation === 'remove' && account.id === selected) {
+        const next = accounts.find((other) => other.id !== account.id);
+        if (next) select(next.id);
+      }
+      setMenu(null);
+    });
   }
   function accountActions(account: AccountSummary) {
+    const name = accountName(account) || t('account');
     return (
       <>
         {!account.connected && !account.unavailable && (
@@ -154,27 +157,21 @@ export default function Accounts() {
         )}
         <IconButton
           path={mdiPencil}
-          label={t('accounts_rename_name', {
-            name: accountName(account) || t('account'),
-          })}
+          label={t('accounts_rename_name', { name })}
           disabled={disabled}
-          onClick={() => openMenu(account, 'rename')}
+          onClick={() => openMenu({ account, operation: 'rename', label: account.label })}
         />
         <IconButton
           path={mdiLogout}
-          label={t('accounts_sign_out_name', {
-            name: accountName(account) || t('account'),
-          })}
+          label={t('accounts_sign_out_name', { name })}
           disabled={disabled || !account.connected}
-          onClick={() => openMenu(account, 'sign_out')}
+          onClick={() => openMenu({ account, operation: 'sign_out' })}
         />
         <IconButton
           path={mdiDeleteOutline}
-          label={t('accounts_remove_name', {
-            name: accountName(account) || t('account'),
-          })}
+          label={t('accounts_remove_name', { name })}
           disabled={disabled}
-          onClick={() => openMenu(account, 'remove')}
+          onClick={() => openMenu({ account, operation: 'remove' })}
         />
       </>
     );
@@ -197,19 +194,17 @@ export default function Accounts() {
                 <input
                   type="checkbox"
                   className="size-4 shrink-0 accent-soft"
-                  checked={checked.length === accounts.length}
-                  onChange={(event) =>
-                    setChecked(event.target.checked ? accounts.map((account) => account.id) : [])
-                  }
+                  checked={targets.length === accounts.length}
+                  onChange={(event) => setChecked(new Set(event.target.checked ? byId.keys() : []))}
                 />
-                <span className={checked.length ? 'max-sm:sr-only' : ''}>
-                  {checked.length
-                    ? t('accounts_selected', { count: checked.length })
+                <span className={targets.length ? 'max-sm:sr-only' : ''}>
+                  {targets.length
+                    ? t('accounts_selected', { count: targets.length })
                     : t('accounts_select_all')}
                 </span>
-                {!!checked.length && (
+                {!!targets.length && (
                   <span className="sm:hidden" aria-hidden="true">
-                    {checked.length}
+                    {targets.length}
                   </span>
                 )}
               </label>
@@ -221,26 +216,22 @@ export default function Accounts() {
                   path={mdiPause}
                   label={t('accounts_pause')}
                   disabled={disabled}
-                  onClick={() => void pause(true)}
+                  onClick={() => void runBulk({ action: 'pause', paused: true })}
                 />
                 <IconButton
                   path={mdiPlay}
                   label={t('accounts_resume')}
                   disabled={disabled}
-                  onClick={() => void pause(false)}
+                  onClick={() => void runBulk({ action: 'pause', paused: false })}
                 />
                 <IconButton
                   path={mdiContentCopy}
                   label={t('accounts_copy')}
-                  disabled={disabled || accounts.length < 2}
+                  disabled={disabled}
                   onClick={() => {
                     command.clear();
-                    setResult(null);
-                    setRetryPause(null);
                     setCopySource(
-                      sources.find((account) => account.id === selected)?.id ??
-                        sources[0]?.id ??
-                        '',
+                      sources.find((account) => account.id === selected)?.id ?? fallbackSource,
                     );
                     setCopyAutoClaim(false);
                     setCopy(true);
@@ -263,14 +254,13 @@ export default function Accounts() {
                   <input
                     type="checkbox"
                     className="size-4 accent-soft"
-                    checked={checked.includes(account.id)}
-                    onChange={(event) =>
-                      setChecked((previous) =>
-                        event.target.checked
-                          ? [...previous, account.id]
-                          : previous.filter((id) => id !== account.id),
-                      )
-                    }
+                    checked={checked.has(account.id)}
+                    onChange={(event) => {
+                      const next = new Set(checked);
+                      if (event.target.checked) next.add(account.id);
+                      else next.delete(account.id);
+                      setChecked(next);
+                    }}
                   />
                   <span className="sr-only">
                     {t('accounts_select', { name: accountName(account) || t('account') })}
@@ -287,10 +277,7 @@ export default function Accounts() {
                     {accountName(account) || t('account')}
                   </button>
                   <p className="truncate text-[13px] text-muted">
-                    {t(accountStatus(account))}
-                    {account.connected && !account.paused && account.game
-                      ? `: ${account.game}`
-                      : ''}
+                    <AccountStatus account={account} />
                   </p>
                   {account.connected && !account.paused && account.reward && (
                     <p className="truncate text-xs text-muted">{account.reward}</p>
@@ -305,54 +292,38 @@ export default function Accounts() {
         </div>
       ) : !data?.login.user_id ? (
         <div className="flex flex-wrap items-center justify-end gap-1">
-          {accounts[0] && accountActions(accounts[0])}
+          {single && accountActions(single)}
           {addAccount}
         </div>
       ) : null}
       {!accounts.length && <Empty title={t('accounts_empty')} detail={t('accounts_empty_help')} />}
-      {accounts.length === 1 && !accounts[0]!.connected && (
+      {single && !single.connected && (
         <p className="text-muted text-sm">
-          {accountName(accounts[0]!)}: {t(accountStatus(accounts[0]!))}
+          {accountName(single)}: <AccountStatus account={single} />
         </p>
       )}
       <ActionResult action={command} />
-      {!!failures.length && (
+      {bulk && !!failures.length && (
         <div className="space-y-2" role="status">
           <ul className="space-y-1 text-[13px]">
-            {failures.map((failure) => (
-              <li key={failure.id}>
-                {accountName(
-                  accounts.find((account) => account.id === failure.id) ??
-                    ({ label: failure.id } as AccountSummary),
-                )}
-                :{' '}
-                {t(
-                  failure.error === 'settings_conflict'
-                    ? 'settings_conflict'
-                    : 'accounts_action_failed',
-                )}
+            {failures.map(({ account, error }) => (
+              <li key={account.id}>
+                {accountName(account)}:{' '}
+                {t(error === 'settings_conflict' ? 'settings_conflict' : 'accounts_action_failed')}
               </li>
             ))}
           </ul>
-          {(retryPause !== null || retryCopy) && (
-            <Button
-              disabled={disabled}
-              onClick={() =>
-                void (retryCopy
-                  ? copyPreferences(
-                      retryCopy.source,
-                      retryCopy.autoClaim,
-                      failures.map((failure) => failure.id),
-                    )
-                  : pause(
-                      retryPause!,
-                      failures.map((failure) => failure.id),
-                    ))
-              }
-            >
-              {t('accounts_retry_failed')}
-            </Button>
-          )}
+          <Button
+            disabled={disabled}
+            onClick={() =>
+              void runBulk(
+                bulk.request,
+                failures.map(({ account }) => account),
+              )
+            }
+          >
+            {t('accounts_retry_failed')}
+          </Button>
         </div>
       )}
       {data?.login.user_id && (
@@ -360,7 +331,7 @@ export default function Accounts() {
           <div className="flex flex-wrap items-center gap-2">
             <AccountIdentity
               profile={data.login.profile}
-              name={accounts.length === 1 ? accountName(accounts[0]!) : undefined}
+              name={single ? accountName(single) : undefined}
             />
             {data.login.profile?.login && (
               <a
@@ -376,7 +347,7 @@ export default function Accounts() {
             )}
             {accounts.length <= 1 && (
               <div className="ms-auto flex flex-wrap items-center gap-1">
-                {accounts[0] && accountActions(accounts[0])}
+                {single && accountActions(single)}
                 {addAccount}
               </div>
             )}
@@ -386,91 +357,42 @@ export default function Accounts() {
       )}
       <Dialog
         open={!!menu}
-        title={menu ? accountName(menu) || t('account') : ''}
+        title={menu ? accountName(menu.account) || t('account') : ''}
         onClose={() => {
-          if (!command.busy) {
-            setMenu(null);
-            setOperation(null);
-          }
+          if (!command.busy) setMenu(null);
         }}
       >
         {menu && (
           <div className="space-y-4">
-            {operation === 'rename' ? (
-              <Field
-                label={t('accounts_label')}
-                detail={t('accounts_label_help')}
-                help={!validAccountLabel(label) ? t('accounts_label_invalid') : undefined}
-              >
-                <Input
-                  value={label}
-                  maxLength={100}
-                  aria-invalid={!validAccountLabel(label)}
-                  onChange={(event) => setLabel(event.target.value)}
-                />
-              </Field>
+            {menu.operation === 'rename' ? (
+              <AccountLabelField
+                value={menu.label}
+                onChange={(label) => setMenu({ ...menu, label })}
+              />
             ) : (
-              <p className="text-[13px] text-muted">
-                {t(
-                  operation === 'associate'
-                    ? 'accounts_associate_help'
-                    : operation === 'sign_out'
-                      ? 'accounts_sign_out_help'
-                      : 'accounts_remove_help',
-                )}
-              </p>
+              <p className="text-[13px] text-muted">{t(`accounts_${menu.operation}_help`)}</p>
             )}
-            {operation === 'associate' && (
+            {menu.operation === 'associate' && (
               <Check
                 label={t('accounts_associate_confirm')}
-                checked={associate}
-                onChange={setAssociate}
+                checked={menu.confirmed}
+                onChange={(confirmed) => setMenu({ ...menu, confirmed })}
               />
             )}
             <div className="flex justify-end gap-2">
-              <Button
-                disabled={command.busy}
-                onClick={() => {
-                  setMenu(null);
-                  setOperation(null);
-                }}
-              >
+              <Button disabled={command.busy} onClick={() => setMenu(null)}>
                 {t('cancel')}
               </Button>
               <Button
                 primary
                 disabled={
                   command.busy ||
-                  (operation === 'associate' && !associate) ||
-                  (operation === 'rename' && !validAccountLabel(label))
+                  (menu.operation === 'associate' && !menu.confirmed) ||
+                  (menu.operation === 'rename' && !validAccountLabel(menu.label))
                 }
-                onClick={() =>
-                  void (operation === 'associate'
-                    ? login(menu)
-                    : command.run(async () => {
-                        await action({
-                          action: operation,
-                          id: menu.id,
-                          ...(operation === 'rename' ? { label } : {}),
-                        });
-                        if (operation === 'remove' && menu.id === selected) {
-                          const next = accounts.find((account) => account.id !== menu.id);
-                          if (next) select(next.id);
-                        }
-                        setMenu(null);
-                        setOperation(null);
-                      }))
-                }
+                onClick={() => void submitMenu(menu)}
               >
-                {t(
-                  operation === 'remove'
-                    ? 'accounts_remove'
-                    : operation === 'sign_out'
-                      ? 'twitch_logout'
-                      : operation === 'associate'
-                        ? 'accounts_sign_in'
-                        : 'accounts_save',
-                )}
+                {t(confirmLabels[menu.operation])}
               </Button>
             </div>
             <ActionResult action={command} />
@@ -527,7 +449,13 @@ export default function Accounts() {
               disabled={
                 disabled || !validSource || !targets.some((account) => account.id !== copySource)
               }
-              onClick={() => void copyPreferences(copySource, copyAutoClaim)}
+              onClick={() =>
+                void runBulk({
+                  action: 'copy_preferences',
+                  source: copySource,
+                  auto_claim: copyAutoClaim,
+                })
+              }
             >
               {t('accounts_copy')}
             </Button>

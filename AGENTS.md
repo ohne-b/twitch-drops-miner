@@ -157,7 +157,8 @@ embed it and run without a build tool/runtime companion. Production builds never
 - `accounts.json` binds opaque local IDs to verified immutable Twitch user IDs. The original
   profile keeps its files at the data root; additional profiles live in `accounts/<id>/`.
   Preserve existing history/archive/journal formats. Old data without a known identity stays
-  unassigned until explicitly associated. Duplicate identities reuse the existing profile.
+  unassigned until explicitly associated. Closing the association dialog discards its confirmation.
+  Duplicate identities reuse the existing profile.
   Sign out retains settings/history; Remove drains the account, removes its session and hides
   the registry entry without deleting retained data. Readding restores that identity's profile.
 - Onboarding uses the existing device-code OAuth flow, one owned attempt at a time. Verified
@@ -218,7 +219,8 @@ embed it and run without a build tool/runtime companion. Production builds never
   to Accounts settings. Use the switcher and table when more accounts are added. Dialog help
   uses the existing anchored desktop placement with content-sized height to avoid clipping;
   retain viewport placement on phones and browsers without anchor positioning.
-  Bulk actions stay quiet on success; show only failures for retained accounts with a retry action.
+  Bulk actions stay quiet on success. Show only failures for retained accounts. Retry the
+  action that produced those failures, even if a later request was rejected.
   Put explanatory text in the existing info popover,
   keeping errors and destructive-action confirmations visible.
 - Desktop tray actions distinguish the viewed account from all accounts and capture revisions.

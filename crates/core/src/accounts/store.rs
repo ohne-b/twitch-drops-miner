@@ -105,7 +105,7 @@ impl Registry {
         ensure!(
             self.telegram_account
                 .as_ref()
-                .is_none_or(|id| self.accounts.iter().any(|a| &a.id == id && !a.removed)),
+                .is_none_or(|id| self.visible().any(|a| &a.id == id)),
             "invalid Telegram account selection"
         );
         Ok(())
@@ -114,6 +114,19 @@ impl Registry {
     pub fn save(&self, root: &Path) -> Result<()> {
         self.validate()?;
         atomic_json(&root.join(REGISTRY), self).context("cannot save accounts")
+    }
+
+    pub fn visible(&self) -> impl Iterator<Item = &Account> {
+        self.accounts.iter().filter(|a| !a.removed)
+    }
+
+    pub fn require_visible(&self, id: &str) -> Result<&Account, super::Error> {
+        if !valid_id(id) {
+            return Err(super::Error::NotFound);
+        }
+        self.visible()
+            .find(|a| a.id == id)
+            .ok_or(super::Error::NotFound)
     }
 
     pub fn find(&self, id: &str) -> Option<&Account> {

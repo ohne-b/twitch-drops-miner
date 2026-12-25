@@ -155,45 +155,26 @@ impl AccountManager {
                 Ok(json!({}))
             }
             Request::Remove { id } => {
-                if !valid_id(&id)
-                    || !self
-                        .registry
-                        .lock()
-                        .await
-                        .find(&id)
-                        .is_some_and(|a| !a.removed)
-                {
-                    return Err(Error::NotFound.into());
-                }
+                self.registry.lock().await.require_visible(&id)?;
                 self.invalidate_login(Some(&id), "account_login_cancelled")
                     .await;
-                let app = self
+                let mut runtime = self
                     .entries
                     .read()
                     .await
                     .get(&id)
-                    .map(|entry| entry.app.clone());
+                    .map(|entry| (entry.app.clone(), entry.stopped.subscribe()));
                 // Logout drains the generation before deleting credentials, even on disconnect.
-                if let Some(app) = &app
+                if let Some((app, _)) = &runtime
                     && !app.shutdown.is_cancelled()
                 {
                     app.command(Command::Logout).await?;
                 } else {
-                    if let Some(mut stopped) = self
-                        .entries
-                        .read()
-                        .await
-                        .get(&id)
-                        .map(|entry| entry.stopped.subscribe())
-                    {
-                        while !*stopped.borrow_and_update() {
-                            if stopped.changed().await.is_err() {
-                                break;
-                            }
+                    let data = match &mut runtime {
+                        Some((app, stopped)) => {
+                            let _ = stopped.wait_for(|done| *done).await;
+                            app.data.clone()
                         }
-                    }
-                    let data = match &app {
-                        Some(app) => app.data.clone(),
                         None => Arc::new(
                             DataDirectory::open(self.primary.data.path.join("accounts").join(&id))
                                 .map_err(|_| Error::Storage)?,
@@ -214,36 +195,15 @@ impl AccountManager {
                     next.telegram_account = None;
                 }
                 self.save_registry(next).await?;
-                if let Some(app) = app {
+                if let Some((app, mut stopped)) = runtime {
                     app.shutdown.cancel();
-                    let mut stopped = self
-                        .entries
-                        .read()
-                        .await
-                        .get(&id)
-                        .ok_or(Error::NotFound)?
-                        .stopped
-                        .subscribe();
-                    while !*stopped.borrow_and_update() {
-                        if stopped.changed().await.is_err() {
-                            break;
-                        }
-                    }
+                    let _ = stopped.wait_for(|done| *done).await;
                 }
                 // Keep the storage lease until outstanding readers release their old application.
                 Ok(json!({}))
             }
             Request::Retry { id } => {
-                if !valid_id(&id)
-                    || !self
-                        .registry
-                        .lock()
-                        .await
-                        .find(&id)
-                        .is_some_and(|a| !a.removed)
-                {
-                    return Err(Error::NotFound.into());
-                }
+                self.registry.lock().await.require_visible(&id)?;
                 let data = {
                     let entries = self.entries.read().await;
                     if let Some(entry) = entries.get(&id) {
@@ -258,24 +218,8 @@ impl AccountManager {
                         )
                     }
                 };
-                let connection = self.connection.read().await.0.clone();
-                let (app, commands) = Application::open_account(
-                    data,
-                    id.clone(),
-                    self.telegram.clone(),
-                    Some(&connection),
-                )
-                .map_err(|_| Error::Storage)?;
-                let _ = app.accounts.set(Arc::downgrade(self));
-                let mut entry = Entry {
-                    app,
-                    commands: Some(commands),
-                    stopped: watch::channel(true).0,
-                };
-                if self.started.load(std::sync::atomic::Ordering::Acquire) {
-                    self.start_entry(&mut entry, std::time::Duration::ZERO);
-                }
-                self.entries.write().await.insert(id.clone(), entry);
+                let entry = self.open_entry(&id, data).await?;
+                self.install_entry(entry).await;
                 self.failures.write().await.remove(&id);
                 Ok(json!({}))
             }

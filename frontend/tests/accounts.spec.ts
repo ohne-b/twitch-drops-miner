@@ -403,6 +403,7 @@ test('bulk actions keep successful accounts and retry only failures after a revi
     if (route.request().method() !== 'POST') return route.continue();
     const action = route.request().postDataJSON();
     if (action.action === 'pause') {
+      if (!action.paused) return route.fulfill({ status: 503, json: { detail: 'request_failed' } });
       targets.push(action.targets.map((target: { id: string }) => target.id));
       if (conflict) {
         conflict = false;
@@ -417,6 +418,9 @@ test('bulk actions keep successful accounts and retry only failures after a revi
   });
   await page.getByRole('button', { name: 'Pause', exact: true }).click();
   await expect(page.getByRole('status')).toContainText('Account 2');
+  // A rejected Resume must not change the earlier Pause retry.
+  await page.getByRole('button', { name: 'Resume', exact: true }).click();
+  await expect(page.getByRole('alert')).toBeVisible();
   await page.getByRole('button', { name: 'Retry failed accounts', exact: true }).click();
   await expect(
     page.getByRole('button', { name: 'Retry failed accounts', exact: true }),

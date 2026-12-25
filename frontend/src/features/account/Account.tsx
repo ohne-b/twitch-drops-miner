@@ -1,10 +1,11 @@
 import { useState } from 'react';
+import type { AccountSummary } from '../../app/accounts';
 import { Icon } from '@mdi/react';
 import { mdiAccountOutline } from '@mdi/js';
 import type { AccountBadge, AccountProfile } from '../../shared/lib/types';
 import { useT } from '../../shared/lib/i18n';
-import { Art } from '../../shared/ui';
-import { readableNameColor } from './profile';
+import { Art, Field, Input } from '../../shared/ui';
+import { accountStatusKey, readableNameColor, validAccountLabel } from './profile';
 
 export default function AccountIdentity({
   profile,
@@ -113,4 +114,40 @@ export function AccountBadges({ profile }: { profile?: AccountProfile }) {
       )}
     </section>
   );
+}
+
+export function AccountLabelField({
+  value,
+  onChange,
+  placeholder,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+}) {
+  const t = useT();
+  const invalid = !validAccountLabel(value);
+  return (
+    <Field
+      label={t('accounts_label')}
+      detail={t('accounts_label_help')}
+      help={invalid ? t('accounts_label_invalid') : undefined}
+    >
+      <Input
+        value={value}
+        maxLength={100}
+        aria-invalid={invalid}
+        onChange={(event) => onChange(event.target.value)}
+        placeholder={placeholder}
+      />
+    </Field>
+  );
+}
+
+export function AccountStatus({ account }: { account: AccountSummary }) {
+  const t = useT();
+  const status = t(accountStatusKey(account));
+  return account.connected && !account.paused && account.game
+    ? `${status}: ${account.game}`
+    : status;
 }

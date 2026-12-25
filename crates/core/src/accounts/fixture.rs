@@ -53,14 +53,10 @@ impl AccountManager {
             });
             *app.settings.write().await = snapshot.settings.values.clone();
             *app.snapshot.write().await = snapshot;
-            self.entries.write().await.insert(
-                id,
-                Entry {
-                    app: app.clone(),
-                    commands: None,
-                    stopped: watch::channel(true).0,
-                },
-            );
+            self.entries
+                .write()
+                .await
+                .insert(id, Entry::new(app.clone(), None));
             self.observe(app.clone());
             workers.push((app, commands));
         }
