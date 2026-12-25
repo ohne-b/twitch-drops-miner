@@ -40,6 +40,19 @@ type BulkAction =
   | { action: 'pause'; paused: boolean }
   | { action: 'copy_preferences'; source: string; auto_claim: boolean };
 
+type AccountDialog = { account: AccountSummary } & (
+  | { operation: 'rename'; label: string }
+  | { operation: 'associate'; confirmed: boolean }
+  | { operation: 'sign_out' | 'remove' }
+);
+
+const confirmLabels = {
+  rename: 'accounts_save',
+  associate: 'accounts_sign_in',
+  sign_out: 'twitch_logout',
+  remove: 'accounts_remove',
+};
+
 export default function Accounts() {
   const { overview, selected, connected, action, select } = useAccounts();
   const { data } = useMiner();
@@ -48,12 +61,7 @@ export default function Accounts() {
   const command = useAction();
   const [checked, setChecked] = useState(() => new Set<string>());
   const [bulk, setBulk] = useState<(BulkResult & { request: BulkAction }) | null>(null);
-  const [menu, setMenu] = useState<AccountSummary | null>(null);
-  const [operation, setOperation] = useState<'rename' | 'sign_out' | 'remove' | 'associate' | null>(
-    null,
-  );
-  const [label, setLabel] = useState('');
-  const [associate, setAssociate] = useState(false);
+  const [menu, setMenu] = useState<AccountDialog | null>(null);
   const [loginOpen, setLoginOpen] = useState(false);
   const [copy, setCopy] = useState(false);
   const [copySource, setCopySource] = useState('');
@@ -93,10 +101,13 @@ export default function Accounts() {
       setBulk({ request, results: result.results });
     });
   }
-  async function login(account?: AccountSummary) {
+  function openMenu(dialog: AccountDialog) {
+    command.clear();
+    setMenu(dialog);
+  }
+  async function login(account?: AccountSummary, associate = false) {
     if (account?.unassigned && !associate) {
-      setMenu(account);
-      setOperation('associate');
+      openMenu({ account, operation: 'associate', confirmed: false });
       return;
     }
     if (
@@ -104,24 +115,32 @@ export default function Accounts() {
         action({
           action: 'start_login',
           target: account?.id ?? null,
-          associate_existing: !!account?.unassigned,
+          associate_existing: associate,
         }),
       )
     ) {
       setMenu(null);
-      setOperation(null);
-      setAssociate(false);
       setLoginOpen(true);
     }
   }
-  function openMenu(account: AccountSummary, operation: 'rename' | 'sign_out' | 'remove') {
-    command.clear();
-    setMenu(account);
-    setOperation(operation);
-    setLabel(account.label);
-    setAssociate(false);
+  function submitMenu(dialog: AccountDialog) {
+    const { account, operation } = dialog;
+    if (operation === 'associate') return login(account, dialog.confirmed);
+    return command.run(async () => {
+      await action({
+        action: operation,
+        id: account.id,
+        ...(operation === 'rename' ? { label: dialog.label } : {}),
+      });
+      if (operation === 'remove' && account.id === selected) {
+        const next = accounts.find((other) => other.id !== account.id);
+        if (next) select(next.id);
+      }
+      setMenu(null);
+    });
   }
   function accountActions(account: AccountSummary) {
+    const name = accountName(account) || t('account');
     return (
       <>
         {!account.connected && !account.unavailable && (
@@ -139,27 +158,21 @@ export default function Accounts() {
         )}
         <IconButton
           path={mdiPencil}
-          label={t('accounts_rename_name', {
-            name: accountName(account) || t('account'),
-          })}
+          label={t('accounts_rename_name', { name })}
           disabled={disabled}
-          onClick={() => openMenu(account, 'rename')}
+          onClick={() => openMenu({ account, operation: 'rename', label: account.label })}
         />
         <IconButton
           path={mdiLogout}
-          label={t('accounts_sign_out_name', {
-            name: accountName(account) || t('account'),
-          })}
+          label={t('accounts_sign_out_name', { name })}
           disabled={disabled || !account.connected}
-          onClick={() => openMenu(account, 'sign_out')}
+          onClick={() => openMenu({ account, operation: 'sign_out' })}
         />
         <IconButton
           path={mdiDeleteOutline}
-          label={t('accounts_remove_name', {
-            name: accountName(account) || t('account'),
-          })}
+          label={t('accounts_remove_name', { name })}
           disabled={disabled}
-          onClick={() => openMenu(account, 'remove')}
+          onClick={() => openMenu({ account, operation: 'remove' })}
         />
       </>
     );
@@ -349,91 +362,50 @@ export default function Accounts() {
       )}
       <Dialog
         open={!!menu}
-        title={menu ? accountName(menu) || t('account') : ''}
+        title={menu ? accountName(menu.account) || t('account') : ''}
         onClose={() => {
-          if (!command.busy) {
-            setMenu(null);
-            setOperation(null);
-          }
+          if (!command.busy) setMenu(null);
         }}
       >
         {menu && (
           <div className="space-y-4">
-            {operation === 'rename' ? (
+            {menu.operation === 'rename' ? (
               <Field
                 label={t('accounts_label')}
                 detail={t('accounts_label_help')}
-                help={!validAccountLabel(label) ? t('accounts_label_invalid') : undefined}
+                help={!validAccountLabel(menu.label) ? t('accounts_label_invalid') : undefined}
               >
                 <Input
-                  value={label}
+                  value={menu.label}
                   maxLength={100}
-                  aria-invalid={!validAccountLabel(label)}
-                  onChange={(event) => setLabel(event.target.value)}
+                  aria-invalid={!validAccountLabel(menu.label)}
+                  onChange={(event) => setMenu({ ...menu, label: event.target.value })}
                 />
               </Field>
             ) : (
-              <p className="text-[13px] text-muted">
-                {t(
-                  operation === 'associate'
-                    ? 'accounts_associate_help'
-                    : operation === 'sign_out'
-                      ? 'accounts_sign_out_help'
-                      : 'accounts_remove_help',
-                )}
-              </p>
+              <p className="text-[13px] text-muted">{t(`accounts_${menu.operation}_help`)}</p>
             )}
-            {operation === 'associate' && (
+            {menu.operation === 'associate' && (
               <Check
                 label={t('accounts_associate_confirm')}
-                checked={associate}
-                onChange={setAssociate}
+                checked={menu.confirmed}
+                onChange={(confirmed) => setMenu({ ...menu, confirmed })}
               />
             )}
             <div className="flex justify-end gap-2">
-              <Button
-                disabled={command.busy}
-                onClick={() => {
-                  setMenu(null);
-                  setOperation(null);
-                }}
-              >
+              <Button disabled={command.busy} onClick={() => setMenu(null)}>
                 {t('cancel')}
               </Button>
               <Button
                 primary
                 disabled={
                   command.busy ||
-                  (operation === 'associate' && !associate) ||
-                  (operation === 'rename' && !validAccountLabel(label))
+                  (menu.operation === 'associate' && !menu.confirmed) ||
+                  (menu.operation === 'rename' && !validAccountLabel(menu.label))
                 }
-                onClick={() =>
-                  void (operation === 'associate'
-                    ? login(menu)
-                    : command.run(async () => {
-                        await action({
-                          action: operation,
-                          id: menu.id,
-                          ...(operation === 'rename' ? { label } : {}),
-                        });
-                        if (operation === 'remove' && menu.id === selected) {
-                          const next = accounts.find((account) => account.id !== menu.id);
-                          if (next) select(next.id);
-                        }
-                        setMenu(null);
-                        setOperation(null);
-                      }))
-                }
+                onClick={() => void submitMenu(menu)}
               >
-                {t(
-                  operation === 'remove'
-                    ? 'accounts_remove'
-                    : operation === 'sign_out'
-                      ? 'twitch_logout'
-                      : operation === 'associate'
-                        ? 'accounts_sign_in'
-                        : 'accounts_save',
-                )}
+                {t(confirmLabels[menu.operation])}
               </Button>
             </div>
             <ActionResult action={command} />

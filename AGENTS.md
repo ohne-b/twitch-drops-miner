@@ -157,7 +157,8 @@ embed it and run without a build tool/runtime companion. Production builds never
 - `accounts.json` binds opaque local IDs to verified immutable Twitch user IDs. The original
   profile keeps its files at the data root; additional profiles live in `accounts/<id>/`.
   Preserve existing history/archive/journal formats. Old data without a known identity stays
-  unassigned until explicitly associated. Duplicate identities reuse the existing profile.
+  unassigned until explicitly associated. Closing the association dialog discards its confirmation.
+  Duplicate identities reuse the existing profile.
   Sign out retains settings/history; Remove drains the account, removes its session and hides
   the registry entry without deleting retained data. Readding restores that identity's profile.
 - Onboarding uses the existing device-code OAuth flow, one owned attempt at a time. Verified
