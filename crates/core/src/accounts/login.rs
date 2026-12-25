@@ -300,25 +300,9 @@ impl AccountManager {
             }
             old.session_changed.send_modify(|value| *value += 1);
         } else {
-            let connection = self.connection.read().await.0.clone();
-            let (app, commands) = Application::open_account(
-                data,
-                account_id.clone(),
-                self.telegram.clone(),
-                Some(&connection),
-            )
-            .map_err(|_| Error::Storage)?;
-            let _ = app.accounts.set(Arc::downgrade(self));
-            app.snapshot.write().await.login.profile = profile;
-            let mut entry = Entry {
-                app,
-                commands: Some(commands),
-                stopped: watch::channel(true).0,
-            };
-            if self.started.load(std::sync::atomic::Ordering::Acquire) {
-                self.start_entry(&mut entry, Duration::ZERO);
-            }
-            self.entries.write().await.insert(account_id.clone(), entry);
+            let entry = self.open_entry(&account_id, data).await?;
+            entry.app.snapshot.write().await.login.profile = profile;
+            self.install_entry(entry).await;
         }
         if let Some(attempt) = self.login.lock().await.take() {
             attempt.cancel.cancel();

@@ -240,24 +240,8 @@ impl AccountManager {
                         )
                     }
                 };
-                let connection = self.connection.read().await.0.clone();
-                let (app, commands) = Application::open_account(
-                    data,
-                    id.clone(),
-                    self.telegram.clone(),
-                    Some(&connection),
-                )
-                .map_err(|_| Error::Storage)?;
-                let _ = app.accounts.set(Arc::downgrade(self));
-                let mut entry = Entry {
-                    app,
-                    commands: Some(commands),
-                    stopped: watch::channel(true).0,
-                };
-                if self.started.load(std::sync::atomic::Ordering::Acquire) {
-                    self.start_entry(&mut entry, std::time::Duration::ZERO);
-                }
-                self.entries.write().await.insert(id.clone(), entry);
+                let entry = self.open_entry(&id, data).await?;
+                self.install_entry(entry).await;
                 self.failures.write().await.remove(&id);
                 Ok(json!({}))
             }

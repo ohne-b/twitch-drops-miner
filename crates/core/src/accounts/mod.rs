@@ -95,6 +95,16 @@ struct Entry {
     stopped: watch::Sender<bool>,
 }
 
+impl Entry {
+    fn new(app: Arc<Application>, commands: Option<mpsc::Receiver<CommandRequest>>) -> Self {
+        Self {
+            app,
+            commands,
+            stopped: watch::channel(true).0,
+        }
+    }
+}
+
 /// Owns account runtimes; selecting a view never changes which runtimes are active.
 pub struct AccountManager {
     pub primary: Arc<Application>,
@@ -144,14 +154,7 @@ impl AccountManager {
             primary.shutdown.cancel();
             failures.insert(PRIMARY.to_owned());
         }
-        entries.insert(
-            PRIMARY.into(),
-            Entry {
-                app: primary.clone(),
-                commands: None,
-                stopped: watch::channel(true).0,
-            },
-        );
+        entries.insert(PRIMARY.into(), Entry::new(primary.clone(), None));
         for account in registry.visible().filter(|a| a.id != PRIMARY) {
             let opened = (|| {
                 let data = Arc::new(DataDirectory::open(
@@ -166,14 +169,7 @@ impl AccountManager {
             })();
             match opened {
                 Ok((app, commands)) => {
-                    entries.insert(
-                        account.id.clone(),
-                        Entry {
-                            app,
-                            commands: Some(commands),
-                            stopped: watch::channel(true).0,
-                        },
-                    );
+                    entries.insert(account.id.clone(), Entry::new(app, Some(commands)));
                 }
                 Err(_) => {
                     failures.insert(account.id.clone());
@@ -279,6 +275,33 @@ impl AccountManager {
             _ = changes.changed() => {},
         }
         Ok(self.overview().await)
+    }
+
+    async fn open_entry(
+        self: &Arc<Self>,
+        id: &str,
+        data: Arc<DataDirectory>,
+    ) -> Result<Entry, Error> {
+        let connection = self.connection.read().await.0.clone();
+        let (app, commands) = Application::open_account(
+            data,
+            id.to_owned(),
+            self.telegram.clone(),
+            Some(&connection),
+        )
+        .map_err(|_| Error::Storage)?;
+        let _ = app.accounts.set(Arc::downgrade(self));
+        Ok(Entry::new(app, Some(commands)))
+    }
+
+    async fn install_entry(self: &Arc<Self>, mut entry: Entry) {
+        if self.started.load(std::sync::atomic::Ordering::Acquire) {
+            self.start_entry(&mut entry, std::time::Duration::ZERO);
+        }
+        self.entries
+            .write()
+            .await
+            .insert(entry.app.account_id.clone(), entry);
     }
 
     fn start_entry(self: &Arc<Self>, entry: &mut Entry, delay: std::time::Duration) {
