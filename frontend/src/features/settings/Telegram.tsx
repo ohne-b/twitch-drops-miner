@@ -35,57 +35,58 @@ interface BotIdentity {
   bot: { name: string; username: string } | null;
 }
 
+function telegramForm(saved?: Configuration) {
+  return {
+    saved,
+    draft: {
+      enabled: saved?.enabled ?? false,
+      remote_control: saved?.remote_control ?? false,
+      include_image: saved?.include_image ?? false,
+      notification_accounts: saved?.notification_accounts ?? null,
+      chat_id: saved?.chat_id ?? '',
+      token: '',
+    },
+  };
+}
+
 export default function Telegram({ connected }: { connected: boolean }) {
   const t = useT();
   const { overview } = useAccounts();
-  const accounts = (overview?.accounts ?? []).filter((account) => account.user_id !== null);
-  const [selectedAccounts, setSelectedAccounts] = useSharedState<number[] | null>(
-    'telegram.accounts',
-    null,
+  const [{ saved, draft }, setForm] = useSharedState('telegram.form', telegramForm);
+  const accounts = (overview?.accounts ?? []).flatMap((account) =>
+    account.user_id === null ? [] : [{ id: account.user_id, name: accountName(account) }],
   );
-  const selectedCount = accounts.filter((account) =>
-    selectedAccounts?.includes(account.user_id!),
-  ).length;
+  const selected = draft.notification_accounts && new Set(draft.notification_accounts);
+  const selectedCount = accounts.filter(({ id }) => selected?.has(id)).length;
   const [accountsOpen, setAccountsOpen] = useState(false);
   const closeAccounts = useCallback(() => setAccountsOpen(false), []);
   const action = useAction(
     useSharedState<ActionState>('telegram.action', { busy: false, error: '', success: '' }),
   );
-  const [saved, setSaved] = useSharedState<Configuration | undefined>('telegram.saved', undefined);
   const [identity, setIdentity] = useState<BotIdentity>();
-  const [enabled, setEnabled] = useSharedState('telegram.enabled', false);
-  const [remoteControl, setRemoteControl] = useSharedState('telegram.remote', false);
-  const [includeImage, setIncludeImage] = useSharedState('telegram.image', false);
-  const [chat, setChat] = useSharedState('telegram.chat', '');
-  const [token, setToken] = useSharedState('telegram.token', '');
   const [loadFailed, setLoadFailed] = useState(false);
   const [reload, setReload] = useState(0);
+  const dirty =
+    !!saved &&
+    (draft.enabled !== saved.enabled ||
+      draft.remote_control !== saved.remote_control ||
+      draft.include_image !== saved.include_image ||
+      JSON.stringify(draft.notification_accounts) !==
+        JSON.stringify(saved.notification_accounts ?? null) ||
+      draft.chat_id !== saved.chat_id ||
+      draft.token !== '');
+  function change(patch: Partial<typeof draft>) {
+    action.clear();
+    setForm((current) => ({ ...current, draft: { ...current.draft, ...patch } }));
+  }
   useEffect(() => {
-    if (
-      action.busy ||
-      (saved &&
-        (enabled !== saved.enabled ||
-          remoteControl !== saved.remote_control ||
-          includeImage !== saved.include_image ||
-          JSON.stringify(selectedAccounts) !==
-            JSON.stringify(saved.notification_accounts ?? null) ||
-          chat !== saved.chat_id ||
-          token !== ''))
-    )
-      return;
+    if (action.busy || dirty) return;
     const controller = new AbortController();
-    setSaved(undefined);
-    setToken('');
+    setForm(telegramForm());
     setLoadFailed(false);
     void request<Configuration>('/api/telegram', undefined, 'GET', controller.signal)
       .then((value) => {
-        if (controller.signal.aborted) return;
-        setSaved(value);
-        setEnabled(value.enabled);
-        setRemoteControl(value.remote_control);
-        setIncludeImage(value.include_image);
-        setSelectedAccounts(value.notification_accounts ?? null);
-        setChat(value.chat_id);
+        if (!controller.signal.aborted) setForm(telegramForm(value));
       })
       .catch(() => {
         if (!controller.signal.aborted) setLoadFailed(true);
@@ -102,39 +103,20 @@ export default function Telegram({ connected }: { connected: boolean }) {
       .catch(() => {});
     return () => controller.abort();
   }, [saved?.revision, saved?.token_configured, connected]);
-  const bot = !token && identity?.revision === saved?.revision ? identity?.bot : undefined;
-  const dirty =
-    !!saved &&
-    (enabled !== saved.enabled ||
-      remoteControl !== saved.remote_control ||
-      includeImage !== saved.include_image ||
-      JSON.stringify(selectedAccounts) !== JSON.stringify(saved.notification_accounts ?? null) ||
-      chat !== saved.chat_id ||
-      token !== '');
+  const bot = !draft.token && identity?.revision === saved?.revision ? identity?.bot : undefined;
   async function save(remove = false) {
     if (!saved) return;
     await action.run(async () => {
       const value = await request<Configuration>('/api/telegram', {
         revision: saved.revision,
-        enabled,
-        remote_control: remoteControl,
-        include_image: includeImage,
-        notification_accounts: selectedAccounts,
-        chat_id: chat,
-        token,
+        ...draft,
         remove,
       }).catch((error: unknown) => {
         if (error instanceof ApiError && error.message === 'settings_conflict')
           throw new ApiError(error.status, 'telegram_conflict');
         throw error;
       });
-      setSaved(value);
-      setEnabled(value.enabled);
-      setRemoteControl(value.remote_control);
-      setIncludeImage(value.include_image);
-      setSelectedAccounts(value.notification_accounts ?? null);
-      setChat(value.chat_id);
-      setToken('');
+      setForm(telegramForm(value));
     });
   }
   return (
@@ -184,13 +166,10 @@ export default function Telegram({ connected }: { connected: boolean }) {
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <Check
                   label={t('telegram_enabled')}
-                  checked={enabled}
-                  onChange={(value) => {
-                    action.clear();
-                    setEnabled(value);
-                  }}
+                  checked={draft.enabled}
+                  onChange={(value) => change({ enabled: value })}
                 />
-                {enabled && (
+                {draft.enabled && (
                   <AnchoredPopover
                     label={t('telegram_accounts')}
                     icon={mdiChevronDown}
@@ -201,7 +180,7 @@ export default function Telegram({ connected }: { connected: boolean }) {
                     triggerClass="button min-w-0 text-xs"
                     triggerContent={
                       <>
-                        {selectedAccounts === null
+                        {selected === null
                           ? t('telegram_accounts_all')
                           : selectedCount
                             ? t(
@@ -218,29 +197,23 @@ export default function Telegram({ connected }: { connected: boolean }) {
                     <div className="shrink-0 border-b border-divider px-3 py-2">
                       <Check
                         label={t('telegram_accounts_all')}
-                        checked={selectedAccounts === null}
-                        onChange={(value) => {
-                          action.clear();
-                          setSelectedAccounts(value ? null : []);
-                        }}
+                        checked={selected === null}
+                        onChange={(value) => change({ notification_accounts: value ? null : [] })}
                       />
                     </div>
                     <div className="min-h-0 overflow-y-auto overscroll-contain p-3 space-y-2">
-                      {accounts.map((account) => (
+                      {accounts.map(({ id, name }) => (
                         <Check
-                          key={account.id}
-                          label={accountName(account)}
-                          checked={
-                            selectedAccounts === null || selectedAccounts.includes(account.user_id!)
-                          }
-                          onChange={(value) => {
-                            action.clear();
-                            const ids = selectedAccounts ?? accounts.map((entry) => entry.user_id!);
-                            setSelectedAccounts(
-                              value
-                                ? [...new Set([...ids, account.user_id!])].sort((a, b) => a - b)
-                                : ids.filter((id) => id !== account.user_id),
-                            );
+                          key={id}
+                          label={name}
+                          checked={selected === null || selected.has(id)}
+                          onChange={(checked) => {
+                            const ids = draft.notification_accounts ?? accounts.map((a) => a.id);
+                            change({
+                              notification_accounts: checked
+                                ? [...new Set([...ids, id])].sort((a, b) => a - b)
+                                : ids.filter((current) => current !== id),
+                            });
                           }}
                         />
                       ))}
@@ -253,20 +226,14 @@ export default function Telegram({ connected }: { connected: boolean }) {
               </div>
               <Check
                 label={t('telegram_include_image')}
-                checked={includeImage}
-                onChange={(value) => {
-                  action.clear();
-                  setIncludeImage(value);
-                }}
+                checked={draft.include_image}
+                onChange={(value) => change({ include_image: value })}
               />
               <div className="flex items-center gap-1">
                 <Check
                   label={t('telegram_remote_control')}
-                  checked={remoteControl}
-                  onChange={(value) => {
-                    action.clear();
-                    setRemoteControl(value);
-                  }}
+                  checked={draft.remote_control}
+                  onChange={(value) => change({ remote_control: value })}
                 />
                 <HelpButton
                   label={t('telegram_remote_control')}
@@ -281,22 +248,16 @@ export default function Telegram({ connected }: { connected: boolean }) {
                 spellCheck={false}
                 maxLength={256}
                 placeholder={saved.token_configured ? t('telegram_token_saved') : ''}
-                value={token}
-                onChange={(event) => {
-                  action.clear();
-                  setToken(event.target.value);
-                }}
+                value={draft.token}
+                onChange={(event) => change({ token: event.target.value })}
               />
             </Field>
             <Field label={t('telegram_chat_id')}>
               <Input
-                value={chat}
+                value={draft.chat_id}
                 maxLength={24}
                 spellCheck={false}
-                onChange={(event) => {
-                  action.clear();
-                  setChat(event.target.value);
-                }}
+                onChange={(event) => change({ chat_id: event.target.value })}
               />
             </Field>
             <div className="flex flex-wrap items-center gap-2">
