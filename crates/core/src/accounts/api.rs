@@ -158,33 +158,23 @@ impl AccountManager {
                 self.registry.lock().await.require_visible(&id)?;
                 self.invalidate_login(Some(&id), "account_login_cancelled")
                     .await;
-                let app = self
+                let mut runtime = self
                     .entries
                     .read()
                     .await
                     .get(&id)
-                    .map(|entry| entry.app.clone());
+                    .map(|entry| (entry.app.clone(), entry.stopped.subscribe()));
                 // Logout drains the generation before deleting credentials, even on disconnect.
-                if let Some(app) = &app
+                if let Some((app, _)) = &runtime
                     && !app.shutdown.is_cancelled()
                 {
                     app.command(Command::Logout).await?;
                 } else {
-                    if let Some(mut stopped) = self
-                        .entries
-                        .read()
-                        .await
-                        .get(&id)
-                        .map(|entry| entry.stopped.subscribe())
-                    {
-                        while !*stopped.borrow_and_update() {
-                            if stopped.changed().await.is_err() {
-                                break;
-                            }
+                    let data = match &mut runtime {
+                        Some((app, stopped)) => {
+                            let _ = stopped.wait_for(|done| *done).await;
+                            app.data.clone()
                         }
-                    }
-                    let data = match &app {
-                        Some(app) => app.data.clone(),
                         None => Arc::new(
                             DataDirectory::open(self.primary.data.path.join("accounts").join(&id))
                                 .map_err(|_| Error::Storage)?,
@@ -205,21 +195,9 @@ impl AccountManager {
                     next.telegram_account = None;
                 }
                 self.save_registry(next).await?;
-                if let Some(app) = app {
+                if let Some((app, mut stopped)) = runtime {
                     app.shutdown.cancel();
-                    let mut stopped = self
-                        .entries
-                        .read()
-                        .await
-                        .get(&id)
-                        .ok_or(Error::NotFound)?
-                        .stopped
-                        .subscribe();
-                    while !*stopped.borrow_and_update() {
-                        if stopped.changed().await.is_err() {
-                            break;
-                        }
-                    }
+                    let _ = stopped.wait_for(|done| *done).await;
                 }
                 // Keep the storage lease until outstanding readers release their old application.
                 Ok(json!({}))
