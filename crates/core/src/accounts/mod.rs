@@ -152,11 +152,7 @@ impl AccountManager {
                 stopped: watch::channel(true).0,
             },
         );
-        for account in registry
-            .accounts
-            .iter()
-            .filter(|a| a.id != PRIMARY && !a.removed)
-        {
+        for account in registry.visible().filter(|a| a.id != PRIMARY) {
             let opened = (|| {
                 let data = Arc::new(DataDirectory::open(
                     data.path.join("accounts").join(&account.id),
@@ -353,9 +349,8 @@ impl AccountManager {
             .registry
             .lock()
             .await
-            .accounts
-            .iter()
-            .find(|a| a.user_id == Some(user) && !a.removed)
+            .visible()
+            .find(|a| a.user_id == Some(user))
             .map(|a| a.id.clone())
             .ok_or(Error::NotFound)?;
         self.account(&id).await
@@ -377,7 +372,7 @@ impl AccountManager {
             .map(|(id, e)| (id.clone(), e.app.clone()))
             .collect();
         let mut accounts = vec![];
-        for account in registry.accounts.iter().filter(|a| !a.removed) {
+        for account in registry.visible() {
             let Some(app) = apps.get(&account.id) else {
                 accounts.push(Summary {
                     id: account.id.clone(),
@@ -443,16 +438,7 @@ impl AccountManager {
         if self.shutdown.is_cancelled() {
             return Err(Error::ShuttingDown);
         }
-        if !valid_id(id)
-            || !self
-                .registry
-                .lock()
-                .await
-                .find(id)
-                .is_some_and(|a| !a.removed)
-        {
-            return Err(Error::NotFound);
-        }
+        self.registry.lock().await.require_visible(id)?;
         if self.failures.read().await.contains(id) {
             return Err(Error::Storage);
         }
@@ -465,13 +451,15 @@ impl AccountManager {
     }
 
     pub async fn sole_account(&self) -> Result<Arc<Application>, Error> {
-        let registry = self.registry.lock().await;
-        let mut accounts = registry.accounts.iter().filter(|a| !a.removed);
-        let id = accounts.next().ok_or(Error::Required)?.id.clone();
-        if accounts.next().is_some() {
-            return Err(Error::Required);
-        }
-        drop(registry);
+        let id = {
+            let registry = self.registry.lock().await;
+            let mut accounts = registry.visible();
+            let account = accounts.next().ok_or(Error::Required)?;
+            if accounts.next().is_some() {
+                return Err(Error::Required);
+            }
+            account.id.clone()
+        };
         self.account(&id).await
     }
 
@@ -479,8 +467,8 @@ impl AccountManager {
         self.registry
             .lock()
             .await
-            .find(id)
-            .is_some_and(|a| !a.removed && !a.unassigned && a.user_id == Some(user_id))
+            .require_visible(id)
+            .is_ok_and(|a| !a.unassigned && a.user_id == Some(user_id))
     }
 
     async fn save_registry(&self, next: Registry) -> Result<(), Error> {

@@ -194,10 +194,7 @@ impl AccountManager {
         };
         let mut registry = self.registry.lock().await.clone();
         if let Some(target) = &target {
-            let account = registry.find(target).ok_or(Error::NotFound)?;
-            if account.removed {
-                return Err(Error::NotFound.into());
-            }
+            let account = registry.require_visible(target)?;
             if account.user_id.is_some_and(|user| user != session.user_id) {
                 return Err(Error::Identity.into());
             }

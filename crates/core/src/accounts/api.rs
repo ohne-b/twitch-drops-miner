@@ -155,16 +155,7 @@ impl AccountManager {
                 Ok(json!({}))
             }
             Request::Remove { id } => {
-                if !valid_id(&id)
-                    || !self
-                        .registry
-                        .lock()
-                        .await
-                        .find(&id)
-                        .is_some_and(|a| !a.removed)
-                {
-                    return Err(Error::NotFound.into());
-                }
+                self.registry.lock().await.require_visible(&id)?;
                 self.invalidate_login(Some(&id), "account_login_cancelled")
                     .await;
                 let app = self
@@ -234,16 +225,7 @@ impl AccountManager {
                 Ok(json!({}))
             }
             Request::Retry { id } => {
-                if !valid_id(&id)
-                    || !self
-                        .registry
-                        .lock()
-                        .await
-                        .find(&id)
-                        .is_some_and(|a| !a.removed)
-                {
-                    return Err(Error::NotFound.into());
-                }
+                self.registry.lock().await.require_visible(&id)?;
                 let data = {
                     let entries = self.entries.read().await;
                     if let Some(entry) = entries.get(&id) {
