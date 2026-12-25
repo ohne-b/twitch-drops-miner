@@ -230,7 +230,6 @@ export default function Accounts() {
                   disabled={disabled}
                   onClick={() => {
                     command.clear();
-                    setBulk(null);
                     setCopySource(
                       sources.find((account) => account.id === selected)?.id ?? fallbackSource,
                     );
