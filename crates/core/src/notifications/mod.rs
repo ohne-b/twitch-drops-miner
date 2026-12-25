@@ -85,28 +85,18 @@ pub struct Update {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{}", self.code())]
 pub enum Error {
-    #[error("telegram_invalid")]
     Invalid,
-    #[error("telegram_private_chat")]
     PrivateChat,
-    #[error("settings_conflict")]
     Conflict,
-    #[error("telegram_storage")]
     Storage,
-    #[error("telegram_disabled")]
     Disabled,
-    #[error("telegram_busy")]
     Busy,
-    #[error("telegram_token")]
     Token,
-    #[error("telegram_chat")]
     Chat,
-    #[error("telegram_failed")]
     Delivery,
-    #[error("telegram_failed")]
     Oversized,
-    #[error("telegram_cancelled")]
     Cancelled,
 }
 

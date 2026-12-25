@@ -26,24 +26,16 @@ use tokio::sync::{Mutex, RwLock, Semaphore, broadcast, mpsc, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 #[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error("{}", self.code())]
 pub enum Error {
-    #[error("account_not_found")]
     NotFound,
-    #[error("account_required")]
     Required,
-    #[error("account_busy")]
     Busy,
-    #[error("account_identity_mismatch")]
     Identity,
-    #[error("account_login_expired")]
     Expired,
-    #[error("account_storage")]
     Storage,
-    #[error("invalid_request")]
     Invalid,
-    #[error("settings_conflict")]
     Conflict,
-    #[error("shutting_down")]
     ShuttingDown,
 }
 
