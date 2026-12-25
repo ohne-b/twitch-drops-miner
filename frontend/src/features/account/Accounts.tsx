@@ -46,7 +46,7 @@ export default function Accounts() {
   const accounts = overview?.accounts ?? [];
   const t = useT();
   const command = useAction();
-  const [checked, setChecked] = useState<string[]>([]);
+  const [checked, setChecked] = useState(() => new Set<string>());
   const [bulk, setBulk] = useState<(BulkResult & { request: BulkAction }) | null>(null);
   const [menu, setMenu] = useState<AccountSummary | null>(null);
   const [operation, setOperation] = useState<'rename' | 'sign_out' | 'remove' | 'associate' | null>(
@@ -58,23 +58,18 @@ export default function Accounts() {
   const [copy, setCopy] = useState(false);
   const [copySource, setCopySource] = useState('');
   const [copyAutoClaim, setCopyAutoClaim] = useState(false);
-  const sources = accounts.filter((account) => !account.unavailable);
-  const sourceIds = sources.map((account) => account.id).join(',');
-  const validSource = sources.some((account) => account.id === copySource);
-  useEffect(() => {
-    if (copy && !validSource) setCopySource(sources[0]?.id ?? '');
-  }, [copy, copySource, sourceIds]);
-  const ids = accounts.map((account) => account.id).join(',');
-  useEffect(
-    () =>
-      setChecked((previous) =>
-        previous.filter((id) => accounts.some((account) => account.id === id)),
-      ),
-    [ids],
-  );
-  const targets = accounts.filter((account) => checked.includes(account.id));
-  const disabled = !connected || command.busy;
   const byId = new Map(accounts.map((account) => [account.id, account]));
+  const sources = accounts.filter((account) => !account.unavailable);
+  const fallbackSource = sources[0]?.id ?? '';
+  const validSource = byId.get(copySource)?.unavailable === false;
+  useEffect(() => {
+    if (copy && !validSource) setCopySource(fallbackSource);
+  }, [copy, validSource, fallbackSource]);
+  const targets = accounts.filter((account) => checked.has(account.id));
+  useEffect(() => {
+    if (targets.length !== checked.size) setChecked(new Set(targets.map((account) => account.id)));
+  }, [targets, checked.size]);
+  const disabled = !connected || command.busy;
   const failures =
     bulk?.results.flatMap(({ id, ok, error }) => {
       const account = byId.get(id);
@@ -187,19 +182,17 @@ export default function Accounts() {
                 <input
                   type="checkbox"
                   className="size-4 shrink-0 accent-soft"
-                  checked={checked.length === accounts.length}
-                  onChange={(event) =>
-                    setChecked(event.target.checked ? accounts.map((account) => account.id) : [])
-                  }
+                  checked={targets.length === accounts.length}
+                  onChange={(event) => setChecked(new Set(event.target.checked ? byId.keys() : []))}
                 />
-                <span className={checked.length ? 'max-sm:sr-only' : ''}>
-                  {checked.length
-                    ? t('accounts_selected', { count: checked.length })
+                <span className={targets.length ? 'max-sm:sr-only' : ''}>
+                  {targets.length
+                    ? t('accounts_selected', { count: targets.length })
                     : t('accounts_select_all')}
                 </span>
-                {!!checked.length && (
+                {!!targets.length && (
                   <span className="sm:hidden" aria-hidden="true">
-                    {checked.length}
+                    {targets.length}
                   </span>
                 )}
               </label>
@@ -222,14 +215,12 @@ export default function Accounts() {
                 <IconButton
                   path={mdiContentCopy}
                   label={t('accounts_copy')}
-                  disabled={disabled || accounts.length < 2}
+                  disabled={disabled}
                   onClick={() => {
                     command.clear();
                     setBulk(null);
                     setCopySource(
-                      sources.find((account) => account.id === selected)?.id ??
-                        sources[0]?.id ??
-                        '',
+                      sources.find((account) => account.id === selected)?.id ?? fallbackSource,
                     );
                     setCopyAutoClaim(false);
                     setCopy(true);
@@ -252,14 +243,13 @@ export default function Accounts() {
                   <input
                     type="checkbox"
                     className="size-4 accent-soft"
-                    checked={checked.includes(account.id)}
-                    onChange={(event) =>
-                      setChecked((previous) =>
-                        event.target.checked
-                          ? [...previous, account.id]
-                          : previous.filter((id) => id !== account.id),
-                      )
-                    }
+                    checked={checked.has(account.id)}
+                    onChange={(event) => {
+                      const next = new Set(checked);
+                      if (event.target.checked) next.add(account.id);
+                      else next.delete(account.id);
+                      setChecked(next);
+                    }}
                   />
                   <span className="sr-only">
                     {t('accounts_select', { name: accountName(account) || t('account') })}
