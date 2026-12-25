@@ -5,7 +5,7 @@ import { Icon } from '@mdi/react';
 import { ApiError, request } from '../../shared/lib/api';
 import { useAccounts, useSharedState } from '../../app/accounts';
 import AnchoredPopover from '../../shared/ui/AnchoredPopover';
-import { accountName } from '../account/AccountSwitcher';
+import { accountName } from '../account/profile';
 import { useT } from '../../shared/lib/i18n';
 import {
   ActionResult,

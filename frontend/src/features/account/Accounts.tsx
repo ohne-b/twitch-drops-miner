@@ -13,7 +13,6 @@ import {
 import {
   useAccounts,
   accountTarget,
-  validAccountLabel,
   type AccountSummary,
   type BulkResult,
 } from '../../app/accounts';
@@ -29,11 +28,10 @@ import {
   Empty,
   Field,
   IconButton,
-  Input,
   useAction,
 } from '../../shared/ui';
-import { accountName, accountStatus } from './AccountSwitcher';
-import AccountIdentity, { AccountBadges } from './Account';
+import AccountIdentity, { AccountBadges, AccountLabelField, AccountStatus } from './Account';
+import { accountName, validAccountLabel } from './profile';
 import AccountLogin from './AccountLogin';
 
 type BulkAction =
@@ -57,6 +55,7 @@ export default function Accounts() {
   const { overview, selected, connected, action, select } = useAccounts();
   const { data } = useMiner();
   const accounts = overview?.accounts ?? [];
+  const single = accounts.length === 1 ? accounts[0] : undefined;
   const t = useT();
   const command = useAction();
   const [checked, setChecked] = useState(() => new Set<string>());
@@ -279,10 +278,7 @@ export default function Accounts() {
                     {accountName(account) || t('account')}
                   </button>
                   <p className="truncate text-[13px] text-muted">
-                    {t(accountStatus(account))}
-                    {account.connected && !account.paused && account.game
-                      ? `: ${account.game}`
-                      : ''}
+                    <AccountStatus account={account} />
                   </p>
                   {account.connected && !account.paused && account.reward && (
                     <p className="truncate text-xs text-muted">{account.reward}</p>
@@ -297,14 +293,14 @@ export default function Accounts() {
         </div>
       ) : !data?.login.user_id ? (
         <div className="flex flex-wrap items-center justify-end gap-1">
-          {accounts[0] && accountActions(accounts[0])}
+          {single && accountActions(single)}
           {addAccount}
         </div>
       ) : null}
       {!accounts.length && <Empty title={t('accounts_empty')} detail={t('accounts_empty_help')} />}
-      {accounts.length === 1 && !accounts[0]!.connected && (
+      {single && !single.connected && (
         <p className="text-muted text-sm">
-          {accountName(accounts[0]!)}: {t(accountStatus(accounts[0]!))}
+          {accountName(single)}: <AccountStatus account={single} />
         </p>
       )}
       <ActionResult action={command} />
@@ -336,7 +332,7 @@ export default function Accounts() {
           <div className="flex flex-wrap items-center gap-2">
             <AccountIdentity
               profile={data.login.profile}
-              name={accounts.length === 1 ? accountName(accounts[0]!) : undefined}
+              name={single ? accountName(single) : undefined}
             />
             {data.login.profile?.login && (
               <a
@@ -352,7 +348,7 @@ export default function Accounts() {
             )}
             {accounts.length <= 1 && (
               <div className="ms-auto flex flex-wrap items-center gap-1">
-                {accounts[0] && accountActions(accounts[0])}
+                {single && accountActions(single)}
                 {addAccount}
               </div>
             )}
@@ -370,18 +366,10 @@ export default function Accounts() {
         {menu && (
           <div className="space-y-4">
             {menu.operation === 'rename' ? (
-              <Field
-                label={t('accounts_label')}
-                detail={t('accounts_label_help')}
-                help={!validAccountLabel(menu.label) ? t('accounts_label_invalid') : undefined}
-              >
-                <Input
-                  value={menu.label}
-                  maxLength={100}
-                  aria-invalid={!validAccountLabel(menu.label)}
-                  onChange={(event) => setMenu({ ...menu, label: event.target.value })}
-                />
-              </Field>
+              <AccountLabelField
+                value={menu.label}
+                onChange={(label) => setMenu({ ...menu, label })}
+              />
             ) : (
               <p className="text-[13px] text-muted">{t(`accounts_${menu.operation}_help`)}</p>
             )}

@@ -2,29 +2,13 @@ import { Link } from '../../app/accountNavigation';
 import { useCallback, useEffect, useState } from 'react';
 import { Icon } from '@mdi/react';
 import { mdiAccountMultipleOutline, mdiCheck } from '@mdi/js';
-import { useAccounts, type AccountSummary } from '../../app/accounts';
+import { useAccounts } from '../../app/accounts';
 import { useMiner } from '../../app/MinerProvider';
-import AccountIdentity from './Account';
+import AccountIdentity, { AccountStatus } from './Account';
+import { accountName } from './profile';
 import { useT } from '../../shared/lib/i18n';
 import { Art, Search } from '../../shared/ui';
 import AnchoredPopover from '../../shared/ui/AnchoredPopover';
-
-export function accountName(account: AccountSummary) {
-  return account.label || account.name || (account.user_id ? String(account.user_id) : '');
-}
-
-export function accountStatus(account: AccountSummary): string {
-  if (account.unavailable) return 'accounts_unavailable';
-  if (account.unassigned) return 'accounts_unassigned';
-  if (!account.connected) return 'accounts_signed_out';
-  if (account.paused) return 'accounts_paused';
-  if (['watching', 'awaiting_progress', 'manual_watching'].includes(account.mining))
-    return 'accounts_mining';
-  if (account.mining === 'discovering') return 'accounts_discovering';
-  if (account.mining === 'manual_offline' || account.mining === 'waiting_channel')
-    return 'accounts_waiting';
-  return 'accounts_idle';
-}
 
 export default function AccountSwitcher({ compact = false }: { compact?: boolean }) {
   const { overview, selected, select } = useAccounts();
@@ -40,6 +24,7 @@ export default function AccountSwitcher({ compact = false }: { compact?: boolean
   useEffect(() => {
     if (accounts.length <= 1) close();
   }, [accounts.length, close]);
+  const query = search.toLocaleLowerCase();
   const current = accounts.find((account) => account.id === selected);
   const triggerClass = `account-trigger flex min-h-11 w-full min-w-0 items-center gap-2 rounded text-start ${compact ? '' : 'mt-1'}`;
   const identity = (
@@ -89,9 +74,7 @@ export default function AccountSwitcher({ compact = false }: { compact?: boolean
       )}
       <div className="min-h-0 overflow-y-auto overscroll-contain p-1">
         {accounts
-          .filter((account) =>
-            accountName(account).toLocaleLowerCase().includes(search.toLocaleLowerCase()),
-          )
+          .filter((account) => !query || accountName(account).toLocaleLowerCase().includes(query))
           .map((account) => (
             <button
               key={account.id}
@@ -109,8 +92,7 @@ export default function AccountSwitcher({ compact = false }: { compact?: boolean
                   {accountName(account) || t('account')}
                 </span>
                 <span className="block truncate text-xs text-muted">
-                  {t(accountStatus(account))}
-                  {account.connected && !account.paused && account.game ? `: ${account.game}` : ''}
+                  <AccountStatus account={account} />
                 </span>
               </span>
               {account.id === selected && <Icon path={mdiCheck} className="mdi-icon shrink-0" />}

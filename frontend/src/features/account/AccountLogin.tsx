@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from '@mdi/react';
 import { mdiCheck, mdiContentCopy, mdiOpenInNew } from '@mdi/js';
-import { useAccounts, accountTarget, validAccountLabel } from '../../app/accounts';
+import { useAccounts, accountTarget } from '../../app/accounts';
 import { useT } from '../../shared/lib/i18n';
 import { safeUrl } from '../../shared/lib/api';
 import {
@@ -12,11 +12,11 @@ import {
   Dialog,
   Field,
   IconButton,
-  Input,
   Notice,
   useAction,
 } from '../../shared/ui';
-import { accountName } from './AccountSwitcher';
+import { AccountLabelField } from './Account';
+import { accountName, validAccountLabel } from './profile';
 
 export default function AccountLogin({ onClose }: { onClose: () => void }) {
   const { overview, action, select } = useAccounts();
@@ -91,19 +91,11 @@ export default function AccountLogin({ onClose }: { onClose: () => void }) {
                 <Notice>{t('accounts_duplicate', { name: accountName(duplicate) })}</Notice>
               ) : (
                 <>
-                  <Field
-                    label={t('accounts_label')}
-                    detail={t('accounts_label_help')}
-                    help={!validAccountLabel(label) ? t('accounts_label_invalid') : undefined}
-                  >
-                    <Input
-                      value={label}
-                      maxLength={100}
-                      aria-invalid={!validAccountLabel(label)}
-                      onChange={(event) => setLabel(event.target.value)}
-                      placeholder={login.name ?? ''}
-                    />
-                  </Field>
+                  <AccountLabelField
+                    value={label}
+                    onChange={setLabel}
+                    placeholder={login.name ?? ''}
+                  />
                   {!login.target && (
                     <Field
                       label={t('accounts_initial_preferences')}
@@ -126,13 +118,11 @@ export default function AccountLogin({ onClose }: { onClose: () => void }) {
                     </Field>
                   )}
                   {source && (
-                    <>
-                      <Check
-                        label={t('accounts_copy_auto_claim')}
-                        checked={autoClaim}
-                        onChange={setAutoClaim}
-                      />
-                    </>
+                    <Check
+                      label={t('accounts_copy_auto_claim')}
+                      checked={autoClaim}
+                      onChange={setAutoClaim}
+                    />
                   )}
                 </>
               )}

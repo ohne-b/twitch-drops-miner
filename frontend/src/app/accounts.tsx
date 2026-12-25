@@ -58,8 +58,6 @@ export interface AccountTarget {
 export interface BulkResult {
   results: { id: string; ok: boolean; error?: string; revision?: string }[];
 }
-export const validAccountLabel = (value: string) =>
-  new TextEncoder().encode(value).length <= 100 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value);
 export const accountTarget = (account: AccountSummary): AccountTarget => ({
   id: account.id,
   revision: account.settings_revision,

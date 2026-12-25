@@ -1,3 +1,25 @@
+import type { AccountSummary } from '../../app/accounts';
+
+export function accountName(account: AccountSummary) {
+  return account.label || account.name || (account.user_id ? String(account.user_id) : '');
+}
+
+export function accountStatusKey(account: AccountSummary): string {
+  if (account.unavailable) return 'accounts_unavailable';
+  if (account.unassigned) return 'accounts_unassigned';
+  if (!account.connected) return 'accounts_signed_out';
+  if (account.paused) return 'accounts_paused';
+  if (['watching', 'awaiting_progress', 'manual_watching'].includes(account.mining))
+    return 'accounts_mining';
+  if (account.mining === 'discovering') return 'accounts_discovering';
+  if (account.mining === 'manual_offline' || account.mining === 'waiting_channel')
+    return 'accounts_waiting';
+  return 'accounts_idle';
+}
+
+export const validAccountLabel = (value: string) =>
+  new TextEncoder().encode(value).length <= 100 && !/[\u0000-\u001f\u007f-\u009f]/u.test(value);
+
 // Preserve Twitch's hue, lightening only colors that fail normal-text contrast
 // against the darkest-to-lightest surfaces used by the profile controls (#333).
 export function readableNameColor(color: string | null): string | undefined {
