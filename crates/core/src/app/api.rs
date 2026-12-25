@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::{
     AppError, Application, Command,
-    commands::{ChannelQuery, DirectoryRequest, GameQuery},
+    commands::{ChannelQuery, DirectoryReply, DirectoryRequest, GameQuery},
     message,
 };
 use crate::{config::GameMetadata, dto::SettingsView, store::HistoryFilter};
@@ -58,25 +58,8 @@ impl Application {
         if !query.valid() {
             return Err(AppError::InvalidRequest);
         }
-        let sender = self
-            .directory_queries
-            .read()
+        self.query_directory(|complete| DirectoryRequest::Games { query, complete })
             .await
-            .clone()
-            .ok_or(AppError::Unavailable)?;
-        let (complete, result) = tokio::sync::oneshot::channel();
-        sender
-            .try_send(DirectoryRequest::Games { query, complete })
-            .map_err(|_| AppError::Unavailable)?;
-        tokio::select! {
-            biased;
-            _ = self.shutdown.cancelled() => Err(AppError::ShuttingDown),
-            result = tokio::time::timeout(Duration::from_secs(12), result) => {
-                result.map_err(|_| AppError::Unavailable)?
-                    .map_err(|_| AppError::Unavailable)?
-                    .map_err(|_| AppError::Unavailable)
-            }
-        }
     }
 
     pub async fn search_channels(
@@ -86,6 +69,14 @@ impl Application {
         if !query.valid() {
             return Err(AppError::InvalidRequest);
         }
+        self.query_directory(|complete| DirectoryRequest::Channels { query, complete })
+            .await
+    }
+
+    async fn query_directory<T>(
+        &self,
+        request: impl FnOnce(DirectoryReply<T>) -> DirectoryRequest,
+    ) -> Result<Vec<T>, AppError> {
         let sender = self
             .directory_queries
             .read()
@@ -94,15 +85,14 @@ impl Application {
             .ok_or(AppError::Unavailable)?;
         let (complete, result) = tokio::sync::oneshot::channel();
         sender
-            .try_send(DirectoryRequest::Channels { query, complete })
+            .try_send(request(complete))
             .map_err(|_| AppError::Unavailable)?;
         tokio::select! {
             biased;
             _ = self.shutdown.cancelled() => Err(AppError::ShuttingDown),
-            result = tokio::time::timeout(Duration::from_secs(12), result) => {
-                result.map_err(|_| AppError::Unavailable)?
-                    .map_err(|_| AppError::Unavailable)?
-                    .map_err(|_| AppError::Unavailable)
+            result = tokio::time::timeout(Duration::from_secs(12), result) => match result {
+                Ok(Ok(Ok(items))) => Ok(items),
+                _ => Err(AppError::Unavailable),
             }
         }
     }

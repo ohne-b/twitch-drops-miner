@@ -39,17 +39,16 @@ impl ChannelQuery {
     }
 }
 
+pub(super) type DirectoryReply<T> = oneshot::Sender<Result<Vec<T>, crate::twitch::TwitchError>>;
+
 pub enum DirectoryRequest {
     Games {
         query: GameQuery,
-        complete:
-            oneshot::Sender<Result<Vec<crate::config::GameMetadata>, crate::twitch::TwitchError>>,
+        complete: DirectoryReply<crate::config::GameMetadata>,
     },
     Channels {
         query: ChannelQuery,
-        complete: oneshot::Sender<
-            Result<Vec<crate::dto::ChannelSearchResult>, crate::twitch::TwitchError>,
-        >,
+        complete: DirectoryReply<crate::dto::ChannelSearchResult>,
     },
 }
 

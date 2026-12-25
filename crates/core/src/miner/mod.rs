@@ -487,65 +487,7 @@ impl Mining {
             .iter()
             .any(|kind| self.busy.contains(kind))
         {
-            let journal = self.journal.lock().await;
-            let candidate = self
-                .campaigns
-                .iter()
-                .filter(|c| settings.auto_claim_drops && !c.upcoming(wall))
-                .flat_map(|c| c.drops.iter().map(move |d| (c, d)))
-                .find(|(c, d)| {
-                    d.can_claim(c.ends_at, wall)
-                        && !journal.acknowledged(self.client.user_id, d, c.linked)
-                        && self.claim_retry.get(&d.id).is_none_or(|at| now >= *at)
-                })
-                .map(|(c, d)| PendingClaim::new(self.client.user_id, c, d, settings));
-            drop(journal);
-            if let Some(pending) = candidate {
-                let id = pending.entry.id.clone();
-                let announce = !self.journal.lock().await.settled(self.client.user_id, &id);
-                let attempted_at = pending.entry.claimed_at;
-                let client = self.client.clone();
-                let app = self.app.clone();
-                let journal = self.journal.clone();
-                self.spawn(JobKind::Claim, async move {
-                    let result = claim(&app, &client, &journal, pending).await;
-                    Job::Claim {
-                        id,
-                        announce,
-                        attempted_at,
-                        result,
-                    }
-                });
-                return;
-            }
-            if let Some(pending) = self
-                .pending_claims
-                .iter()
-                .find(|p| {
-                    settings.auto_claim_drops
-                        && wall < p.retry_until
-                        && self
-                            .claim_retry
-                            .get(&p.entry.id)
-                            .is_none_or(|at| now >= *at)
-                })
-                .cloned()
-            {
-                let client = self.client.clone();
-                let app = self.app.clone();
-                let journal = self.journal.clone();
-                let id = pending.entry.id.clone();
-                let announce = !self.journal.lock().await.settled(self.client.user_id, &id);
-                let attempted_at = pending.entry.claimed_at;
-                self.spawn(JobKind::Claim, async move {
-                    let result = claim(&app, &client, &journal, pending).await;
-                    Job::Claim {
-                        id,
-                        announce,
-                        attempted_at,
-                        result,
-                    }
-                });
+            if settings.auto_claim_drops && self.schedule_claim(settings, now, wall).await {
                 return;
             }
             if !settings.mining_paused

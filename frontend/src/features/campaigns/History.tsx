@@ -7,7 +7,7 @@ import { dateTime } from '../../shared/ui/index';
 import { CampaignSummary } from './Campaign';
 
 export function useHistory(active: boolean) {
-  const { connected, data, historyRevision, request } = useMiner();
+  const { connected, data, request } = useMiner();
   const [loaded, setLoaded] = useState<{
     entries: HistoryEntry[];
     instance: string;
@@ -19,20 +19,14 @@ export function useHistory(active: boolean) {
   const claimed = data?.campaigns.reduce((sum, campaign) => sum + campaign.claimed_drops, 0);
   const checked = data?.inventory_status?.checked_at;
   const user = data?.login.user_id;
-  const expected = useRef({
-    instance: data?.instance,
-    revision: data?.history_revision ?? 0,
-    clear: historyRevision,
-  });
-  expected.current = {
-    instance: data?.instance,
-    revision: data?.history_revision ?? 0,
-    clear: historyRevision,
-  };
+  const instance = data?.instance;
+  const revision = data?.history_revision ?? 0;
+  const clearRevision = data?.history_clear_revision ?? 0;
+  const version = { instance, revision, clearRevision };
+  const expected = useRef(version);
+  expected.current = version;
   const entries =
-    loaded?.instance === data?.instance && loaded?.clear_revision === historyRevision
-      ? loaded.entries
-      : [];
+    loaded?.instance === instance && loaded?.clear_revision === clearRevision ? loaded.entries : [];
   useEffect(() => {
     if (!active || !connected) return;
     const controller = new AbortController();
@@ -49,7 +43,7 @@ export function useHistory(active: boolean) {
           !controller.signal.aborted &&
           result.instance === expected.current.instance &&
           result.revision >= expected.current.revision &&
-          result.clear_revision === expected.current.clear
+          result.clear_revision === expected.current.clearRevision
         )
           setLoaded(result);
       })
@@ -60,17 +54,7 @@ export function useHistory(active: boolean) {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [
-    active,
-    connected,
-    claimed,
-    checked,
-    user,
-    historyRevision,
-    data?.history_revision,
-    data?.instance,
-    retry,
-  ]);
+  }, [active, connected, claimed, checked, user, clearRevision, revision, instance, retry]);
   return { entries, loading, error, retry: () => setRetry((value) => value + 1) };
 }
 
