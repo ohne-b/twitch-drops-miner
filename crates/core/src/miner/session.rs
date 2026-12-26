@@ -138,12 +138,7 @@ impl Miner {
                             restarts.reset();
                             generation.retry.notify_one();
                         }
-                        intent.send_modify(|v| {
-                            v.refresh = v.refresh.wrapping_add(1);
-                            if clear_cache {
-                                v.clear = v.clear.wrapping_add(1);
-                            }
-                        });
+                        intent.send_modify(|v| v.request_refresh(clear_cache));
                     }
                     Command::SelectChannel(id, duration) => {
                         intent.send_modify(|v| v.select(WatchTarget::Channel(id, duration)));

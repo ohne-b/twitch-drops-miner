@@ -520,10 +520,7 @@ async fn cache_clear_fences_queued_discovery_but_settles_a_completed_claim() {
     let discovery = miner.jobs.join_next().await.unwrap();
     assert_eq!(miner.journal.lock().await.pending(42).len(), 1);
     miner.app.history.lock().await.clear().unwrap();
-    intent.send_modify(|intent| {
-        intent.clear += 1;
-        intent.refresh += 1;
-    });
+    intent.send_modify(|intent| intent.request_refresh(true));
     miner.apply_intent(&pool).await;
     miner.finish_job(discovery, &pool).await.unwrap();
     miner.finish_job(claim, &pool).await.unwrap();

@@ -66,6 +66,16 @@ enum WatchTarget {
 }
 
 impl Intent {
+    fn request_refresh(&mut self, clear_cache: bool) {
+        self.refresh = self.refresh.wrapping_add(1);
+        if clear_cache {
+            self.clear = self.clear.wrapping_add(1);
+            // Watch receivers can see several commands at once. Supersede only selections
+            // made before the clear, including lookups the worker has not started yet.
+            self.select(WatchTarget::Automatic);
+        }
+    }
+
     fn select(&mut self, target: WatchTarget) {
         self.target = target;
         self.manual_revision = self.manual_revision.wrapping_add(1);

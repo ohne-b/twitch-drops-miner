@@ -35,10 +35,7 @@ async fn manual_offline_waits_and_cache_clear_and_refresh_setting_preserve_user_
         miner.last_inventory + Duration::from_secs(60)
     );
     let epoch = miner.epoch;
-    intent.send_modify(|v| {
-        v.clear += 1;
-        v.refresh += 1
-    });
+    intent.send_modify(|v| v.request_refresh(true));
     miner.apply_intent(&pool).await;
     assert!(miner.refresh);
     assert!(miner.channels.is_empty());
@@ -49,6 +46,35 @@ async fn manual_offline_waits_and_cache_clear_and_refresh_setting_preserve_user_
     assert_eq!(
         miner.app.data.settings().unwrap().games_to_watch,
         vec!["Rust"]
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn cache_clear_supersedes_only_earlier_manual_requests_when_commands_coalesce() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, intent, mut pool) = miner(&server).await;
+    let resolved = external_channel(&miner);
+    intent.send_modify(|v| v.select(WatchTarget::Login("extra_streamer".into(), None)));
+    let revision = intent.borrow().manual_revision;
+    intent.send_modify(|v| v.request_refresh(true));
+    miner.apply_intent(&pool).await;
+    assert!(miner.lookup.is_none());
+    assert!(miner.manual_pending.is_none());
+    miner
+        .complete_lookup(revision, Instant::now(), Ok(Some(resolved)), &pool)
+        .unwrap();
+    assert!(miner.manual.is_none());
+    assert!(miner.channels.is_empty());
+
+    intent.send_modify(|v| v.request_refresh(true));
+    intent.send_modify(|v| v.select(WatchTarget::Login("new_streamer".into(), None)));
+    intent.send_modify(|v| v.request_refresh(false));
+    miner.apply_intent(&pool).await;
+    assert_eq!(miner.manual_pending.as_deref(), Some("new_streamer"));
+    assert_eq!(
+        miner.lookup,
+        Some(("new_streamer".into(), intent.borrow().manual_revision))
     );
     pool.close().await;
 }
