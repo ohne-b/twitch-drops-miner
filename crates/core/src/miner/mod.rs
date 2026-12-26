@@ -28,7 +28,7 @@ use crate::{
     store::{ClaimJournal, PendingClaim},
     twitch::{
         Endpoints, TwitchClient, TwitchError, TwitchHttp,
-        channels::select_channel,
+        channels::select_channel_avoiding,
         inventory::Inventory,
         oauth::{DeviceLogin, Session},
         playback::{POLL_INTERVAL, Playback},

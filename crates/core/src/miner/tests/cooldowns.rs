@@ -364,3 +364,23 @@ async fn avoidance_may_use_a_lower_priority_game_and_returns_after_the_cooldown(
     assert_eq!(miner.watching, Some(10));
     pool.close().await;
 }
+
+#[tokio::test]
+async fn cooldown_fallback_ignores_offline_and_ineligible_alternatives() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let settings = select(&mut miner).await;
+    add_channel(&mut miner, 11, 500);
+    add_channel(&mut miner, 12, 400);
+    miner.channels[1].broadcast_id = None;
+    miner.channels[2].drops_enabled = false;
+    miner
+        .avoided
+        .insert(10, Instant::now() + FAILED_CHANNEL_COOLDOWN);
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(10));
+    miner.channels[2].drops_enabled = true;
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(12));
+    pool.close().await;
+}
