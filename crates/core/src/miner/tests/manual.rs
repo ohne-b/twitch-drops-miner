@@ -70,6 +70,9 @@ async fn cache_clear_supersedes_only_earlier_manual_requests_when_commands_coale
     intent.send_modify(|v| v.request_refresh(true));
     intent.send_modify(|v| v.select(WatchTarget::Login("new_streamer".into(), None)));
     intent.send_modify(|v| v.request_refresh(false));
+    // An old discovery may already be completing when these commands reach the worker.
+    miner.replace_channels(Vec::new(), Instant::now(), &pool);
+    assert!(!miner.channels_loaded);
     miner.apply_intent(&pool).await;
     assert_eq!(miner.manual_pending.as_deref(), Some("new_streamer"));
     assert_eq!(

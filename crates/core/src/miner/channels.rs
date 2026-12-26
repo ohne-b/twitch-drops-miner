@@ -17,6 +17,12 @@ impl Mining {
         requested_at: Instant,
         pool: &PubSub,
     ) {
+        let intent = self.intent.borrow().clone();
+        // A clear may have arrived while this job was waiting for settings. Its old
+        // directory must not consume a selection queued after the clear.
+        if intent.clear != self.seen.clear {
+            return;
+        }
         self.preserve_channel_events(&mut channels, requested_at);
         if let Some(ManualSelection { channel: id, .. }) = self.manual
             && !channels.iter().any(|c| c.identity.id == id)
@@ -27,7 +33,6 @@ impl Mining {
         }
         self.channels = channels;
         self.channels_loaded = true;
-        let intent = self.intent.borrow().clone();
         self.apply_manual(&intent);
         let ids: HashSet<_> = self.channels.iter().map(|c| c.identity.id).collect();
         self.channel_events.retain(|id, _| ids.contains(id));
