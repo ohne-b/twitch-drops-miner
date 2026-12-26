@@ -70,27 +70,98 @@ pub struct CommandRequest {
 }
 
 #[derive(Debug, thiserror::Error)]
+#[error("{}", self.code())]
 pub enum AppError {
-    #[error(transparent)]
     Account(#[from] crate::accounts::Error),
-    #[error(transparent)]
     Telegram(#[from] crate::notifications::Error),
-    #[error("invalid_request")]
     InvalidRequest,
-    #[error("invalid_manual_duration")]
     InvalidManualDuration,
-    #[error("invalid_channel")]
     InvalidChannel,
-    #[error("channel_not_found")]
     ChannelNotFound,
-    #[error("shutting_down")]
     ShuttingDown,
-    #[error("request_failed")]
     Unavailable,
-    #[error("twitch_login_required")]
     LoginRequired,
-    #[error("settings_conflict")]
     SettingsConflict,
-    #[error("invalid_settings")]
     InvalidSettings,
+}
+
+impl AppError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Account(error) => error.code(),
+            Self::Telegram(error) => error.code(),
+            Self::InvalidRequest => "invalid_request",
+            Self::InvalidManualDuration => "invalid_manual_duration",
+            Self::InvalidChannel => "invalid_channel",
+            Self::ChannelNotFound => "channel_not_found",
+            Self::ShuttingDown => "shutting_down",
+            Self::Unavailable => "request_failed",
+            Self::LoginRequired => "twitch_login_required",
+            Self::SettingsConflict => "settings_conflict",
+            Self::InvalidSettings => "invalid_settings",
+        }
+    }
+
+    /// The dashboard handles the same status and safe detail through HTTP and native IPC.
+    pub fn status(&self) -> http::StatusCode {
+        use http::StatusCode;
+        match self {
+            Self::Account(crate::accounts::Error::NotFound) | Self::ChannelNotFound => {
+                StatusCode::NOT_FOUND
+            }
+            Self::Account(_)
+            | Self::Telegram(crate::notifications::Error::Conflict)
+            | Self::ShuttingDown
+            | Self::LoginRequired
+            | Self::SettingsConflict => StatusCode::CONFLICT,
+            Self::Telegram(_)
+            | Self::InvalidRequest
+            | Self::InvalidManualDuration
+            | Self::InvalidChannel
+            | Self::InvalidSettings => StatusCode::BAD_REQUEST,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{accounts, notifications};
+
+    #[test]
+    fn dashboard_errors_preserve_status_and_safe_detail_across_transports() {
+        for (error, status, code) in [
+            (
+                AppError::from(accounts::Error::NotFound),
+                404,
+                "account_not_found",
+            ),
+            (accounts::Error::Required.into(), 409, "account_required"),
+            (accounts::Error::Invalid.into(), 409, "invalid_request"),
+            (
+                notifications::Error::Conflict.into(),
+                409,
+                "settings_conflict",
+            ),
+            (notifications::Error::Token.into(), 400, "telegram_token"),
+            (AppError::InvalidRequest, 400, "invalid_request"),
+            (
+                AppError::InvalidManualDuration,
+                400,
+                "invalid_manual_duration",
+            ),
+            (AppError::InvalidChannel, 400, "invalid_channel"),
+            (AppError::ChannelNotFound, 404, "channel_not_found"),
+            (AppError::ShuttingDown, 409, "shutting_down"),
+            (AppError::Unavailable, 503, "request_failed"),
+            (AppError::LoginRequired, 409, "twitch_login_required"),
+            (AppError::SettingsConflict, 409, "settings_conflict"),
+            (AppError::InvalidSettings, 400, "invalid_settings"),
+        ] {
+            assert_eq!(error.status().as_u16(), status);
+            assert_eq!(error.code(), code);
+            assert_eq!(error.to_string(), code);
+        }
+    }
 }

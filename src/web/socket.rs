@@ -65,15 +65,9 @@ impl SocketHub {
             self.connected_overview(socket, app).await;
             return;
         }
-        let account = match match account_id {
-            Some(id) => app.accounts.account(&id).await,
-            None => app.accounts.sole_account().await,
-        } {
-            Ok(account) => account,
-            Err(_) => {
-                let _ = socket.disconnect();
-                return;
-            }
+        let Ok(account) = app.accounts.resolve_account(account_id.as_deref()).await else {
+            let _ = socket.disconnect();
+            return;
         };
         let protocol = url::form_urlencoded::parse(
             socket
