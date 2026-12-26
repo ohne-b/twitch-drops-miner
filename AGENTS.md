@@ -61,7 +61,7 @@ Do not add forwarding hierarchies or speculative traits with one implementation.
 | `app/` | Application commands/settings, typed Activity, revisioned snapshot publication and patches |
 | `miner/` | Session supervision, channel updates, watches and claims |
 | `miner/schedule.rs`, `miner/jobs.rs` | Select due work, own job completion and discard stale results except durable claims |
-| `miner/inventory.rs`, `miner/projection.rs` | Reconcile account evidence by campaign and drop ID, then publish dashboard state and refresh completion together |
+| `miner/inventory.rs`, `miner/projection.rs` | Match prior progress by campaign and drop ID, then publish dashboard state and refresh completion together |
 | `store/records.rs` | Frozen version-one archive/journal records, independent of runtime presentation fields |
 | `web/` | Axum HTTP, Socketioxide, protected snapshots and embedded frontend |
 | `fixture.rs`, `bin/dashboard-fixture.rs` | Feature-gated offline browser fixture |
@@ -547,11 +547,12 @@ embed it and run without a build tool/runtime companion. Production builds never
   On browser foreground/BFCache restoration, refresh both account overview and selected-account
   sockets, retaining navigation and drafts and fencing stale replies. Request in-place resync
   for connected tabs without showing connection loss. Reconnect on BFCache restore or a lost
-  connection and keep commands disabled until hydrated. Both browser subscriptions share
-  authentication checks and bounded reconnect backoff. Retry server disconnects even when
-  the status check fails transiently; cancel stale checks on hydration or teardown.
-  Respect all four safe-area
-  insets, including dialogs, popovers and the bottom navigation. The compact header stays
+  connection and keep commands disabled until hydrated. Both browser subscriptions use the
+  same reconnect logic with bounded backoff. Coalesce repeated authentication checks per
+  subscription and cancel stale checks on hydration or teardown. Retry server disconnects
+  even when the status check fails transiently.
+  Respect all four safe-area insets, including dialogs, popovers and the bottom navigation.
+  The compact header stays
   at the top viewport edge and paints its top safe-area inset with the same opaque background;
   theme-color hints match it. Retain explicit sticky positioning for WebKit's edge-color
   sampling even though only the main content scrolls. Keep its controls below the inset,
