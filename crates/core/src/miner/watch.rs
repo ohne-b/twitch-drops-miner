@@ -99,36 +99,6 @@ impl Mining {
         });
     }
 
-    pub(super) fn apply_manual(&mut self, intent: &Intent) {
-        if intent.manual_revision != self.seen.manual_revision
-            && let Some(login) = &intent.channel_login
-        {
-            self.lookup = Some((login.clone(), intent.manual_revision));
-            self.manual_pending = Some(login.clone());
-            self.manual_error = None;
-            self.seen.manual_revision = intent.manual_revision;
-            self.next_retry = Instant::now();
-            self.publish = true;
-            return;
-        }
-        if intent.manual_revision != self.seen.manual_revision
-            && (intent.selected.is_none() || self.channels_loaded)
-        {
-            self.lookup = None;
-            self.manual_pending = None;
-            self.manual_error = None;
-            self.manual = intent.selected.and_then(|id| {
-                self.channels.iter().find(|c| c.identity.id == id)?;
-                Some(ManualSelection::new(id, intent.manual_duration))
-            });
-            self.seen.manual_revision = intent.manual_revision;
-            if intent.selected.is_some() && self.manual.is_none() {
-                self.manual_error = Some(message("gui.channels.not_found", &[]));
-            }
-            self.publish = true;
-        }
-    }
-
     pub(super) async fn event(&mut self, event: Event) -> Result<(), TwitchError> {
         match event {
             Event::Unauthorized => return Err(TwitchError::Unauthorized),

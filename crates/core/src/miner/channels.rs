@@ -95,6 +95,38 @@ impl Mining {
         }
     }
 
+    pub(super) fn apply_manual(&mut self, intent: &Intent) {
+        if intent.manual_revision == self.seen.manual_revision
+            || matches!(intent.target, WatchTarget::Channel(..)) && !self.channels_loaded
+        {
+            return;
+        }
+        self.lookup = None;
+        self.manual_pending = None;
+        self.manual_error = None;
+        match &intent.target {
+            WatchTarget::Automatic => self.manual = None,
+            WatchTarget::Channel(id, duration) => {
+                self.manual = self
+                    .channels
+                    .iter()
+                    .find(|c| c.identity.id == *id)
+                    .map(|_| ManualSelection::new(*id, *duration));
+                if self.manual.is_none() {
+                    self.manual_error = Some(message("gui.channels.not_found", &[]));
+                }
+            }
+            WatchTarget::Login(login, _) => {
+                // Keep the confirmed selection until the replacement resolves.
+                self.lookup = Some((login.clone(), intent.manual_revision));
+                self.manual_pending = Some(login.clone());
+                self.next_retry = Instant::now();
+            }
+        }
+        self.seen.manual_revision = intent.manual_revision;
+        self.publish = true;
+    }
+
     pub(super) fn complete_lookup(
         &mut self,
         revision: u64,
@@ -111,8 +143,10 @@ impl Mining {
         // Keep the intent stable until the lookup and its timer have been applied together.
         let receiver = self.intent.clone();
         let intent = receiver.borrow();
-        if intent.manual_revision == revision {
-            let error = self.finish_manual(result, requested_at, intent.manual_duration);
+        if intent.manual_revision == revision
+            && let WatchTarget::Login(_, duration) = &intent.target
+        {
+            let error = self.finish_manual(result, requested_at, *duration);
             self.lookup = None;
             self.manual_pending = None;
             self.manual_error = error.map(|key| message(key, &[]));

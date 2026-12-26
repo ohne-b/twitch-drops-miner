@@ -54,9 +54,22 @@ struct Intent {
     clear: u64,
     settings: u64,
     manual_revision: u64,
-    selected: Option<u64>,
-    channel_login: Option<String>,
-    manual_duration: Option<Duration>,
+    target: WatchTarget,
+}
+
+#[derive(Clone, Default)]
+enum WatchTarget {
+    #[default]
+    Automatic,
+    Channel(u64, Option<Duration>),
+    Login(String, Option<Duration>),
+}
+
+impl Intent {
+    fn select(&mut self, target: WatchTarget) {
+        self.target = target;
+        self.manual_revision = self.manual_revision.wrapping_add(1);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -350,8 +363,9 @@ impl Mining {
             self.next_refresh = self.last_inventory + Duration::from_secs(u64::from(minutes) * 60);
         }
         self.apply_manual(&intent);
-        let manual_revision = self.seen.manual_revision;
-        self.seen = intent;
-        self.seen.manual_revision = manual_revision;
+        // A channel ID may still be waiting for this generation's first directory result.
+        self.seen.refresh = intent.refresh;
+        self.seen.clear = intent.clear;
+        self.seen.settings = intent.settings;
     }
 }

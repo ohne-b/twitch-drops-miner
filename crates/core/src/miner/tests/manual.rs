@@ -10,10 +10,7 @@ async fn manual_offline_waits_and_cache_clear_and_refresh_setting_preserve_user_
     let mut alternate = miner.channels[0].clone();
     alternate.identity.id = 11;
     miner.channels.push(alternate);
-    intent.send_modify(|v| {
-        v.selected = Some(10);
-        v.manual_revision += 1;
-    });
+    intent.send_modify(|v| v.select(WatchTarget::Channel(10, None)));
     miner.apply_intent(&pool).await;
     assert_eq!(miner.manual, Some(ManualSelection::new(10, None)));
     miner.event(Event::Offline(10)).await.unwrap();
@@ -70,10 +67,7 @@ fn external_channel(miner: &Mining) -> Channel {
 async fn manual_watch_does_not_wait_for_or_write_settings() {
     let server = MockServer::start().await;
     let (dir, mut miner, intent, mut pool) = miner(&server).await;
-    intent.send_modify(|v| {
-        v.manual_revision = 1;
-        v.channel_login = Some("extra_streamer".into());
-    });
+    intent.send_modify(|v| v.select(WatchTarget::Login("extra_streamer".into(), None)));
     miner.apply_intent(&pool).await;
     let slot = miner.app.settings_slot.clone();
     let _permit = slot.acquire().await.unwrap();
@@ -102,10 +96,7 @@ async fn manual_watch_does_not_wait_for_or_write_settings() {
 async fn renewal_keeps_pending_requests_and_restores_confirmed_channel_after_failed_replacement() {
     let server = MockServer::start().await;
     let (_dir, mut miner, intent, mut pool) = miner(&server).await;
-    intent.send_modify(|v| {
-        v.manual_revision = 1;
-        v.channel_login = Some("extra_streamer".into());
-    });
+    intent.send_modify(|v| v.select(WatchTarget::Login("extra_streamer".into(), None)));
     miner.apply_intent(&pool).await;
     let pending = miner.resume();
     let (_other_dir, mut renewed, _other_intent, mut other_pool) = self::miner(&server).await;
@@ -124,10 +115,7 @@ async fn renewal_keeps_pending_requests_and_restores_confirmed_channel_after_fai
         )
         .await
         .unwrap();
-    intent.send_modify(|v| {
-        v.manual_revision = 2;
-        v.channel_login = Some("missing".into());
-    });
+    intent.send_modify(|v| v.select(WatchTarget::Login("missing".into(), None)));
     miner.apply_intent(&pool).await;
     miner
         .complete(
@@ -213,10 +201,7 @@ async fn manual_mode_waits_for_fresh_stream_but_lookup_never_waits_for_inventory
     assert_eq!(miner.watching, Some(10));
     miner.campaigns.clear();
     miner.watching = None;
-    intent.send_modify(|v| {
-        v.manual_revision += 1;
-        v.channel_login = Some("extra_streamer".into());
-    });
+    intent.send_modify(|v| v.select(WatchTarget::Login("extra_streamer".into(), None)));
     miner.apply_intent(&pool).await;
     gql_mock(&server, |q| match q["operationName"].as_str().unwrap() {
         "VideoPlayerStreamInfoOverlayChannel" => json!({"data":{"user":{"id":"999","displayName":"Extra Streamer","stream":{"id":"live"},"broadcastSettings":{"game":{"id":"1","name":"Rust"}}}}}),
@@ -248,10 +233,7 @@ async fn manual_channel_preserves_settings_and_survives_catalog_rebuilds() {
         .minimum_refresh_interval_minutes = 17;
     let inventory = miner.campaigns.clone();
     let requested_at = Instant::now();
-    intent.send_modify(|v| {
-        v.manual_revision += 1;
-        v.channel_login = Some("extra_streamer".into());
-    });
+    intent.send_modify(|v| v.select(WatchTarget::Login("extra_streamer".into(), None)));
     miner.apply_intent(&pool).await;
     let resolved = external_channel(&miner);
     miner
@@ -385,10 +367,7 @@ async fn manual_unknown_stream_sends_beacons_without_catalog_or_selection_and_st
     resolved.drops_enabled = false;
     resolved.game = None;
     miner.campaigns.clear();
-    intent.send_modify(|v| {
-        v.manual_revision = 1;
-        v.channel_login = Some("extra_streamer".into());
-    });
+    intent.send_modify(|v| v.select(WatchTarget::Login("extra_streamer".into(), None)));
     miner.apply_intent(&pool).await;
     miner
         .complete(
@@ -416,10 +395,7 @@ async fn manual_unknown_stream_sends_beacons_without_catalog_or_selection_and_st
     assert!(miner.busy.contains(&JobKind::Watch));
     finish_job(&mut miner, &pool).await;
     assert!(miner.next_watch > Instant::now() + Duration::from_secs(58));
-    intent.send_modify(|v| {
-        v.manual_revision += 1;
-        v.channel_login = None;
-    });
+    intent.send_modify(|v| v.select(WatchTarget::Automatic));
     miner.apply_intent(&pool).await;
     miner.reselect(&settings).await;
     assert!(miner.watching.is_none());
@@ -442,9 +418,10 @@ async fn manual_timer_survives_renewal_and_expiry_restores_auto_without_replayin
     resolved.game = None;
     resolved.drops_enabled = false;
     intent.send_modify(|v| {
-        v.manual_revision = 1;
-        v.channel_login = Some("extra_streamer".into());
-        v.manual_duration = Some(Duration::from_secs(60));
+        v.select(WatchTarget::Login(
+            "extra_streamer".into(),
+            Some(Duration::from_secs(60)),
+        ))
     });
     miner.apply_intent(&pool).await;
     miner
@@ -504,9 +481,10 @@ async fn cancelled_timed_lookup_is_either_pending_or_consumed_never_both() {
     for cancel_before in [true, false] {
         let (_dir, mut miner, intent, mut pool) = miner(&server).await;
         intent.send_modify(|v| {
-            v.manual_revision = 1;
-            v.channel_login = Some("extra_streamer".into());
-            v.manual_duration = Some(Duration::from_secs(60));
+            v.select(WatchTarget::Login(
+                "extra_streamer".into(),
+                Some(Duration::from_secs(60)),
+            ))
         });
         miner.apply_intent(&pool).await;
         let resolved = external_channel(&miner);
@@ -625,9 +603,10 @@ async fn initially_offline_manual_channel_waits_with_its_timer_and_starts_when_l
     offline.avatar_url = Some("https://static-cdn.jtvnw.net/channel.png".into());
     let timer = Duration::from_secs(600);
     intent.send_modify(|v| {
-        v.channel_login = Some(offline.identity.login.clone());
-        v.manual_duration = Some(timer);
-        v.manual_revision += 1;
+        v.select(WatchTarget::Login(
+            offline.identity.login.clone(),
+            Some(timer),
+        ))
     });
     miner.apply_intent(&pool).await;
     miner
@@ -664,11 +643,7 @@ async fn initially_offline_manual_channel_waits_with_its_timer_and_starts_when_l
         assert!(channel.avatar_url.is_some());
     }
     // The id path must accept the same offline identity too.
-    intent.send_modify(|v| {
-        v.channel_login = None;
-        v.selected = Some(999);
-        v.manual_revision += 1;
-    });
+    intent.send_modify(|v| v.select(WatchTarget::Channel(999, Some(timer))));
     miner.apply_intent(&pool).await;
     assert_eq!(miner.manual.unwrap().channel, 999);
     assert!(miner.manual_error.is_none());
