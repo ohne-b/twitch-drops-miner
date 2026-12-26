@@ -1171,6 +1171,53 @@ async fn empty_current_drop_preserves_watching_polling_and_account_evidence() {
 }
 
 #[tokio::test]
+async fn partial_inventory_matches_progress_by_campaign_and_keeps_missing_records_in_order() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let requested = Utc::now();
+    let campaign = |id| Campaign::parse(&campaign_json(id), &HashMap::new(), requested).unwrap();
+    let mut second = campaign("second");
+    second.drops[0].id = "drop-one".into();
+    let mut third = campaign("third");
+    third.drops[0].inventory_at = Some(requested - chrono::Duration::minutes(10));
+    miner.campaigns[0].drops[0].confirm(31, requested + chrono::Duration::seconds(1));
+    miner.campaigns.extend([second.clone(), third.clone()]);
+    miner.unclaimed_inventory.insert("gone".into(), requested);
+    miner
+        .complete(
+            Job::Inventory {
+                result: Ok(Inventory {
+                    campaigns: vec![second, campaign("one")],
+                    status: InventoryStatus::default(),
+                    awards: HashMap::new(),
+                    rejected_account_ids: HashSet::new(),
+                }),
+                requested_at: requested,
+                refresh_sequence: 0,
+            },
+            &pool,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        miner
+            .campaigns
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        ["second", "one", "third"]
+    );
+    assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 12);
+    assert_eq!(miner.campaigns[1].drops[0].confirmed_minutes, 31);
+    assert_eq!(
+        miner.campaigns[2].drops[0].inventory_at,
+        third.drops[0].inventory_at
+    );
+    assert!(!miner.unclaimed_inventory.contains_key("gone"));
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn refresh_finishes_after_publication_and_partial_or_failed_requests_keep_known_campaigns() {
     let server = MockServer::start().await;
     gql_mock(&server, |q| match q["operationName"].as_str().unwrap() {

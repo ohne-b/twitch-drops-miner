@@ -208,6 +208,31 @@ pub struct InventoryRefresh {
     pub error: Option<String>,
 }
 
+impl InventoryRefresh {
+    pub(crate) fn begin(&mut self) -> (u64, bool) {
+        if self.state == RefreshState::Refreshing {
+            return (self.sequence, false);
+        }
+        self.sequence += 1;
+        self.state = RefreshState::Refreshing;
+        self.error = None;
+        (self.sequence, true)
+    }
+
+    pub(crate) fn finish(&mut self, sequence: u64, error: Option<String>) {
+        if self.sequence != sequence || self.state != RefreshState::Refreshing {
+            return;
+        }
+        self.sequence += 1;
+        self.state = if error.is_some() {
+            RefreshState::Failed
+        } else {
+            RefreshState::Refreshed
+        };
+        self.error = error;
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Progress {
     pub drop_id: String,

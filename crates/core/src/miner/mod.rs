@@ -1,12 +1,13 @@
 mod claims;
 mod inventory;
+mod projection;
 mod session;
 #[path = "watch.rs"]
 mod watching;
 use claims::*;
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     sync::Arc,
     time::Duration,
 };
@@ -766,103 +767,12 @@ impl Mining {
                 None
             }
             Job::Inventory {
-                result: Ok(mut inventory),
+                result: Ok(inventory),
                 requested_at,
                 refresh_sequence,
             } => {
-                for campaign in &mut inventory.campaigns {
-                    for drop in &mut campaign.drops {
-                        // Only fresh account records can contradict an acknowledged claim.
-                        drop.inventory_at = drop.confirmed_at.map(|_| requested_at);
-                        if drop.confirmed_at.is_some() {
-                            if !drop.claimed {
-                                self.unclaimed_inventory
-                                    .entry(drop.id.clone())
-                                    .and_modify(|at| *at = (*at).max(requested_at))
-                                    .or_insert(requested_at);
-                            } else if self
-                                .unclaimed_inventory
-                                .get(&drop.id)
-                                .is_some_and(|at| *at <= requested_at)
-                            {
-                                self.unclaimed_inventory.remove(&drop.id);
-                            }
-                        }
-                        if let Some(previous) = self
-                            .campaigns
-                            .iter()
-                            .find(|c| c.id == campaign.id)
-                            .and_then(|c| c.drops.iter().find(|d| d.id == drop.id))
-                        {
-                            drop.reconcile_inventory(previous, requested_at);
-                        }
-                    }
-                }
-                if !inventory.status.available {
-                    for previous in &self.campaigns {
-                        if (previous.active(Utc::now())
-                            || previous.upcoming(Utc::now())
-                            || previous.needs_progress_refresh(Utc::now()))
-                            && !inventory.campaigns.iter().any(|c| c.id == previous.id)
-                        {
-                            // Retained records are not fresh inventory confirmations.
-                            inventory.campaigns.push(previous.clone());
-                        }
-                    }
-                }
-                for campaign in &mut inventory.campaigns {
-                    for drop in &mut campaign.drops {
-                        // A completed refresh must release the estimate ceiling, including
-                        // retained records, without overwriting newer account evidence.
-                        if drop.estimated_minutes >= MAX_ESTIMATED_MINUTES
-                            && drop.confirmed_at.is_none_or(|at| at <= requested_at)
-                        {
-                            drop.estimated_minutes = 0;
-                        }
-                    }
-                }
-                self.unclaimed_inventory.retain(|id, _| {
-                    inventory
-                        .campaigns
-                        .iter()
-                        .any(|c| c.drops.iter().any(|d| &d.id == id))
-                });
-                self.campaigns = inventory.campaigns;
-                self.status = inventory.status;
-                self.rejected_account_ids = inventory.rejected_account_ids;
-                self.recover_claims(&inventory.awards).await?;
-                let observed_at = Utc::now();
-                let entries = self
-                    .campaigns
-                    .iter()
-                    .flat_map(|campaign| {
-                        campaign
-                            .drops
-                            .iter()
-                            .filter(|drop| drop.claimed)
-                            .map(move |drop| {
-                                let mut entry = campaign
-                                    .history_entry(drop, drop.claimed_at.unwrap_or(observed_at));
-                                entry.claimed_at_is_observed = drop.claimed_at.is_none();
-                                entry
-                            })
-                    })
-                    .collect();
-                let app = self.app.clone();
-                tokio::task::spawn_blocking(move || app.import_history(entries))
-                    .await
-                    .map_err(|_| TwitchError::Storage)?
-                    .map_err(|_| TwitchError::Storage)?;
-                self.last_inventory = now;
-                self.set_transition();
-                self.next_refresh = now
-                    + Duration::from_secs(
-                        u64::from(settings.minimum_refresh_interval_minutes) * 60,
-                    );
-                self.channels_dirty = true;
-                self.publish_snapshot(&settings, Some((refresh_sequence, None)))
+                self.apply_inventory(inventory, requested_at, refresh_sequence, &settings, now)
                     .await?;
-                self.publish = false;
                 None
             }
             Job::Channels {
