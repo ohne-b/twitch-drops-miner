@@ -547,7 +547,10 @@ embed it and run without a build tool/runtime companion. Production builds never
   On browser foreground/BFCache restoration, refresh both account overview and selected-account
   sockets, retaining navigation and drafts and fencing stale replies. Request in-place resync
   for connected tabs without showing connection loss. Reconnect on BFCache restore or a lost
-  connection and keep commands disabled until hydrated. Respect all four safe-area
+  connection and keep commands disabled until hydrated. Both browser subscriptions share
+  authentication checks and bounded reconnect backoff. Retry server disconnects even when
+  the status check fails transiently; cancel stale checks on hydration or teardown.
+  Respect all four safe-area
   insets, including dialogs, popovers and the bottom navigation. The compact header stays
   at the top viewport edge and paints its top safe-area inset with the same opaque background;
   theme-color hints match it. Retain explicit sticky positioning for WebKit's edge-color

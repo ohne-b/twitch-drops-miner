@@ -1,6 +1,7 @@
 import { io, type Socket } from 'socket.io-client';
 import type { AuthStatus, ServerEvents } from '../shared/lib/types';
 import { request } from '../shared/lib/api';
+import type { AccountsOverview } from './accounts';
 import type { StateAction } from './reducer';
 import { onBrowserResume } from './browserResume';
 
@@ -9,86 +10,140 @@ export interface Subscription {
   close(): void;
 }
 
+interface BrowserEvents extends ServerEvents {
+  accounts: (value: AccountsOverview) => void;
+}
+
+type Feed =
+  | { kind: 'account'; account: string; receive: (action: StateAction) => void }
+  | {
+      kind: 'overview';
+      receive: (value: AccountsOverview) => void;
+      disconnected: (failed: boolean) => void;
+    };
+
 export function connectBrowser(
   receive: (action: StateAction) => void,
-  account?: string,
+  account: string,
 ): Subscription {
-  const socket: Socket<ServerEvents, { state_resync: () => void }> = io({
+  return connectSocket({ kind: 'account', account, receive });
+}
+
+export function connectOverview(
+  receive: (value: AccountsOverview) => void,
+  disconnected: (failed: boolean) => void,
+): Subscription {
+  return connectSocket({ kind: 'overview', receive, disconnected });
+}
+
+function connectSocket(feed: Feed): Subscription {
+  const account = feed.kind === 'overview' ? 'overview' : feed.account;
+  const socket: Socket<BrowserEvents, { state_resync: () => void }> = io({
     autoConnect: false,
-    query: { protocol: '2', ...(account ? { account } : {}) },
+    query: { protocol: '2', account },
   });
-  let disposed = false;
   let incompatible = false;
   let reconnectTimer: number | undefined;
   let failures = 0;
-  const controller = new AbortController();
-  const checkAuth = (reconnect = false) => {
-    void request<AuthStatus>('/api/auth/status', undefined, 'GET', controller.signal)
-      .then((auth) => {
-        if (disposed) return;
-        if (!auth.authenticated) window.dispatchEvent(new Event('auth-expired'));
-        else {
-          window.dispatchEvent(new Event('auth-updated'));
-          if (reconnect && !incompatible) {
-            clearTimeout(reconnectTimer);
-            reconnectTimer = window.setTimeout(
-              () => socket.connect(),
-              Math.min(1000 * 2 ** Math.min(failures++, 4), 10_000),
-            );
-          }
-        }
-      })
-      .catch(() => {});
+  let authCheck: AbortController | undefined;
+
+  const cancelRecovery = () => {
+    clearTimeout(reconnectTimer);
+    authCheck?.abort();
+    authCheck = undefined;
   };
-  const mismatch = () => {
-    incompatible = true;
-    receive({ type: 'incompatible' });
-  };
-  socket.on('state_snapshot', (value) => {
+  const hydrated = () => {
+    cancelRecovery();
     failures = 0;
-    receive({ type: 'snapshot', value });
-  });
-  socket.on('state_patch', (value) => receive({ type: 'patch', value }));
-  socket.on('protocol_mismatch', mismatch);
-  socket.on('initial_state', mismatch);
-  socket.on('disconnect', (reason) => {
-    receive({ type: 'disconnect' });
-    if (reason !== 'io client disconnect') checkAuth(reason === 'io server disconnect');
-  });
-  socket.on('connect_error', () => {
-    receive({ type: 'disconnect' });
-    checkAuth();
-  });
-  socket.on('notification', (value) => {
-    if (account) return;
-    if ('Notification' in window && Notification.permission === 'granted')
-      new Notification(value.title, { body: value.message });
-  });
-  const offline = () => {
-    socket.disconnect();
-    receive({ type: 'disconnect' });
+  };
+  const disconnected = (failed = false) => {
+    if (feed.kind === 'overview') feed.disconnected(failed);
+    else feed.receive({ type: 'disconnect' });
   };
   const online = () => {
-    if (!incompatible) socket.connect();
+    cancelRecovery();
+    if (!incompatible && navigator.onLine) socket.connect();
+  };
+  const checkAuth = async (reconnect: boolean) => {
+    cancelRecovery();
+    if (incompatible || !navigator.onLine) return;
+    const check = new AbortController();
+    authCheck = check;
+    const timeout = window.setTimeout(() => check.abort(), 10_000);
+    const auth = await request<AuthStatus>('/api/auth/status', undefined, 'GET', check.signal)
+      .catch(() => null)
+      .finally(() => clearTimeout(timeout));
+    // A timeout is retryable. Teardown or a newer connection supersedes this check.
+    if (authCheck !== check) return;
+    authCheck = undefined;
+    if (auth && !auth.authenticated) {
+      window.dispatchEvent(new Event('auth-expired'));
+      return;
+    }
+    if (auth && feed.kind === 'account') window.dispatchEvent(new Event('auth-updated'));
+    // Socket.IO retries transport failures itself. A server disconnect needs an explicit
+    // reconnect, even when the status request also hit a temporary network failure.
+    if (reconnect && navigator.onLine && !socket.connected) {
+      reconnectTimer = window.setTimeout(
+        online,
+        Math.min(1000 * 2 ** Math.min(failures++, 4), 10_000),
+      );
+    }
+  };
+
+  if (feed.kind === 'overview') {
+    socket.on('accounts', (value) => {
+      hydrated();
+      feed.receive(value);
+    });
+    socket.on('notification', (value) => {
+      if ('Notification' in window && Notification.permission === 'granted')
+        new Notification(value.title, { body: value.message });
+    });
+  } else {
+    const mismatch = () => {
+      incompatible = true;
+      cancelRecovery();
+      feed.receive({ type: 'incompatible' });
+    };
+    socket.on('state_snapshot', (value) => {
+      hydrated();
+      feed.receive({ type: 'snapshot', value });
+    });
+    socket.on('state_patch', (value) => feed.receive({ type: 'patch', value }));
+    socket.on('protocol_mismatch', mismatch);
+    socket.on('initial_state', mismatch);
+  }
+  socket.on('disconnect', (reason) => {
+    disconnected();
+    if (reason !== 'io client disconnect') void checkAuth(reason === 'io server disconnect');
+  });
+  socket.on('connect_error', () => {
+    disconnected(true);
+    void checkAuth(false);
+  });
+
+  const offline = () => {
+    cancelRecovery();
+    socket.disconnect();
+    disconnected();
   };
   window.addEventListener('offline', offline);
   window.addEventListener('online', online);
   const stopResume = onBrowserResume((restored) => {
-    if (disposed || incompatible || !navigator.onLine) return;
+    if (incompatible || !navigator.onLine) return;
     if (!restored && socket.connected) {
       socket.emit('state_resync');
       return;
     }
-    receive({ type: 'disconnect' });
-    socket.disconnect().connect();
+    offline();
+    online();
   });
   socket.connect();
   return {
     resync: () => socket.emit('state_resync'),
     close: () => {
-      disposed = true;
-      clearTimeout(reconnectTimer);
-      controller.abort();
+      cancelRecovery();
       stopResume();
       window.removeEventListener('offline', offline);
       window.removeEventListener('online', online);
