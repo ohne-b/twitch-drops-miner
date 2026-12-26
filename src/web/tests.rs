@@ -1091,6 +1091,48 @@ async fn websocket_text(socket: &mut reqwest_websocket::WebSocket) -> String {
     }
 }
 
+async fn open_dashboard_socket(
+    client: &reqwest::Client,
+    url: &str,
+    token: &str,
+    event: &str,
+) -> (reqwest_websocket::WebSocket, Value) {
+    let mut socket = client
+        .get(url)
+        .header("Cookie", format!("tdm_session={token}"))
+        .header("Origin", "https://drops.example.com")
+        .upgrade()
+        .send()
+        .await
+        .unwrap()
+        .into_websocket()
+        .await
+        .unwrap();
+    assert!(websocket_text(&mut socket).await.starts_with('0'));
+    socket.send(Message::Text("40".into())).await.unwrap();
+    let handshake = [
+        websocket_text(&mut socket).await,
+        websocket_text(&mut socket).await,
+    ];
+    assert!(
+        handshake.iter().any(|message| message.starts_with("40")),
+        "{handshake:?}"
+    );
+    assert!(
+        handshake.iter().any(|message| message.contains(event)),
+        "{handshake:?}"
+    );
+    let initial: Value = serde_json::from_str(
+        &handshake
+            .iter()
+            .find(|message| message.starts_with("42"))
+            .unwrap()[2..],
+    )
+    .unwrap();
+    assert_eq!(initial[0], event);
+    (socket, initial)
+}
+
 #[tokio::test]
 async fn both_socket_transports_enforce_origin_and_revocation_before_private_events() {
     let test = TestApp::new("https://drops.example.com");
@@ -1170,40 +1212,32 @@ async fn both_socket_transports_enforce_origin_and_revocation_before_private_eve
             .status(),
         StatusCode::OK
     );
-    let mut socket = client
-        .get(format!("{url}websocket&protocol=2"))
-        .header("Cookie", format!("tdm_session={token}"))
-        .header("Origin", "https://drops.example.com")
-        .upgrade()
-        .send()
-        .await
-        .unwrap()
-        .into_websocket()
+    let (mut overview, summary) = open_dashboard_socket(
+        &client,
+        &format!("{url}websocket&protocol=2&account=overview"),
+        &token,
+        "accounts",
+    )
+    .await;
+    assert!(summary[1]["accounts"].is_array());
+    assert!(summary[1].get("campaigns").is_none());
+    overview
+        .send(Message::Text("42[\"state_resync\"]".into()))
         .await
         .unwrap();
-    assert!(websocket_text(&mut socket).await.starts_with('0'));
-    socket.send(Message::Text("40".into())).await.unwrap();
-    let handshake = [
-        websocket_text(&mut socket).await,
-        websocket_text(&mut socket).await,
-    ];
-    assert!(
-        handshake.iter().any(|message| message.starts_with("40")),
-        "{handshake:?}"
+    let repeated = websocket_text(&mut overview).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&repeated[2..]).unwrap(),
+        summary
     );
-    assert!(
-        handshake
-            .iter()
-            .any(|message| message.contains("state_snapshot")),
-        "{handshake:?}"
-    );
-    let initial: Value = serde_json::from_str(
-        &handshake
-            .iter()
-            .find(|message| message.starts_with("42"))
-            .unwrap()[2..],
+
+    let (mut socket, initial) = open_dashboard_socket(
+        &client,
+        &format!("{url}websocket&protocol=2"),
+        &token,
+        "state_snapshot",
     )
-    .unwrap();
+    .await;
     let mut revision = initial[1]["revision"].as_u64().unwrap();
     for count in 1..=8 {
         let mut state = test.app.snapshot.write().await;
@@ -1237,6 +1271,11 @@ async fn both_socket_transports_enforce_origin_and_revocation_before_private_eve
     assert_eq!(full[0], "state_snapshot");
     assert_eq!(full[1]["revision"], latest);
     test.app.auth.logout(&token).await.unwrap();
+    overview
+        .send(Message::Text("42[\"state_resync\"]".into()))
+        .await
+        .unwrap();
+    assert_eq!(websocket_text(&mut overview).await, "41");
     test.app.snapshot.write().await.status = "private-sentinel".into();
     assert_eq!(websocket_text(&mut socket).await, "41");
     test.app.sockets.close().await;
