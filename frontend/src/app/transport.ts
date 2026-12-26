@@ -65,6 +65,9 @@ function connectSocket(feed: Feed): Subscription {
     if (!incompatible && navigator.onLine) socket.connect();
   };
   const checkAuth = async (reconnect: boolean) => {
+    // Transport retries can fail faster than the status endpoint responds. Let the
+    // current check finish unless the server explicitly requested a new connection.
+    if (authCheck && !reconnect) return;
     cancelRecovery();
     if (incompatible || !navigator.onLine) return;
     const check = new AbortController();

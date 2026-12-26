@@ -96,6 +96,23 @@ it('stops reconnecting when authentication has expired', async () => {
   subscription.close();
 });
 
+it('lets a slow expiry check finish across repeated transport errors', async () => {
+  const socket = mockSocket();
+  const expired = vi.fn();
+  window.addEventListener('auth-expired', expired);
+  vi.mocked(request).mockImplementation(
+    () => new Promise((resolve) => setTimeout(() => resolve({ authenticated: false }), 6000)),
+  );
+  const subscription = connectOverview(vi.fn(), vi.fn());
+  socket.receive('connect_error');
+  await vi.advanceTimersByTimeAsync(5000);
+  socket.receive('connect_error');
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(expired).toHaveBeenCalledOnce();
+  expect(request).toHaveBeenCalledOnce();
+  subscription.close();
+});
+
 it('ignores a late auth response after a newer account snapshot', async () => {
   const socket = mockSocket();
   const expired = vi.fn();
