@@ -16,7 +16,7 @@ import { useAutosave } from './useAutosave';
 import { useProgressCountdown } from './useProgressCountdown';
 import { initialState, reducer } from './reducer';
 
-const Context = createContext<{
+interface MinerContext {
   request: ReturnType<typeof accountRequest>;
   accountId: string | null;
   data: Snapshot | null;
@@ -24,15 +24,9 @@ const Context = createContext<{
   incompatible: boolean;
   autosave: ReturnType<typeof useAutosave>;
   countdown: ReturnType<typeof useProgressCountdown>;
-}>({
-  request: accountRequest(null),
-  accountId: null,
-  data: null,
-  connected: false,
-  incompatible: false,
-  autosave: null as unknown as ReturnType<typeof useAutosave>,
-  countdown: null,
-});
+}
+
+const Context = createContext<MinerContext | null>(null);
 
 export function MinerProvider({
   children,
@@ -99,4 +93,9 @@ export function MinerProvider({
     </Context>
   );
 }
-export const useMiner = () => useContext(Context);
+
+export function useMiner() {
+  const value = useContext(Context);
+  if (!value) throw new Error('Miner provider missing');
+  return value;
+}

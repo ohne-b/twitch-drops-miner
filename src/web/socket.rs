@@ -8,17 +8,41 @@ use socketioxide::{SocketIo, extract::SocketRef};
 use tokio::sync::Notify;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
+use crate::app::Application;
 use crate::auth::{SESSION_SECONDS, WebAuth, token_from_headers, unix_now};
 
 use super::{App, Command};
 
 #[derive(Clone)]
+enum Feed {
+    Overview,
+    Account(Arc<Application>),
+    Legacy(Arc<Application>),
+}
+
+impl Feed {
+    fn snapshot_event(&self) -> &'static str {
+        match self {
+            Self::Overview => "accounts",
+            Self::Account(_) => "state_snapshot",
+            Self::Legacy(_) => "initial_state",
+        }
+    }
+
+    fn account(&self) -> Option<Arc<Application>> {
+        match self {
+            Self::Overview => None,
+            Self::Account(app) | Self::Legacy(app) => Some(app.clone()),
+        }
+    }
+}
+
+#[derive(Clone)]
 struct SocketSession {
-    account: Option<Arc<crate::app::Application>>,
+    feed: Feed,
     token: String,
     cancelled: CancellationToken,
     resync: Arc<Notify>,
-    versioned: bool,
 }
 
 pub struct SocketHub {
@@ -52,137 +76,91 @@ impl SocketHub {
     }
 
     async fn connected(&self, socket: SocketRef, app: &Arc<App>) {
-        let account_id = url::form_urlencoded::parse(
-            socket
-                .req_parts()
-                .uri
-                .query()
-                .unwrap_or_default()
-                .as_bytes(),
-        )
-        .find_map(|(key, value)| (key == "account").then(|| value.into_owned()));
+        let query = socket.req_parts().uri.query().unwrap_or_default();
+        let mut account_id = None;
+        let mut protocol = None;
+        for (key, value) in url::form_urlencoded::parse(query.as_bytes()) {
+            match key.as_ref() {
+                "account" if account_id.is_none() => account_id = Some(value),
+                "protocol" if protocol.is_none() => protocol = Some(value),
+                _ => {}
+            }
+        }
         if account_id.as_deref() == Some("overview") {
             self.connected_overview(socket, app).await;
             return;
         }
-        let account = match match account_id {
-            Some(id) => app.accounts.account(&id).await,
-            None => app.accounts.sole_account().await,
-        } {
-            Ok(account) => account,
-            Err(_) => {
-                let _ = socket.disconnect();
-                return;
-            }
+        let Ok(account) = app.accounts.resolve_account(account_id.as_deref()).await else {
+            let _ = socket.disconnect();
+            return;
         };
-        let protocol = url::form_urlencoded::parse(
-            socket
-                .req_parts()
-                .uri
-                .query()
-                .unwrap_or_default()
-                .as_bytes(),
-        )
-        .find_map(|(key, value)| (key == "protocol").then(|| value.into_owned()));
         if protocol.as_deref().is_some_and(|value| value != "2") {
             let _ = socket.emit("protocol_mismatch", &serde_json::json!({"protocol":2}));
             let _ = socket.disconnect();
             return;
         }
         let versioned = protocol.is_some();
+        let feed = if versioned {
+            Feed::Account(account.clone())
+        } else {
+            Feed::Legacy(account.clone())
+        };
         let mut changes = account.snapshot.subscribe();
         let mut notifications = account.notifications.subscribe();
-        let initial = account.snapshot.read().await.clone();
-        let token = token_from_headers(&socket.req_parts().headers);
-        let state = self.auth.state.lock().await;
-        let now = unix_now();
-        if !state.allowed(&token, now) {
-            let _ = socket.disconnect();
+        let mut previous = account.snapshot.read().await.clone();
+        let Some(session) = self.open_session(&socket, app, feed, &previous).await else {
             return;
-        }
-        let cancelled = app.shutdown.child_token();
-        let resync = Arc::new(Notify::new());
-        socket.extensions.insert(SocketSession {
-            account: Some(account.clone()),
-            token: token.clone(),
-            cancelled: cancelled.clone(),
-            resync: resync.clone(),
-            versioned,
-        });
-        socket.on_disconnect(async |socket: SocketRef| {
-            if let Some(session) = socket.extensions.remove::<SocketSession>() {
-                session.cancelled.cancel();
-            }
-        });
-        if state.enabled() {
-            let remaining = expiry_delay(state.expires_at(&token).unwrap_or(now), now);
-            let expiring = socket.clone();
-            self.tasks
-                .spawn(expire_after(remaining, cancelled.clone(), move || {
-                    let _ = expiring.disconnect();
-                }));
-        }
-        // Hold the auth policy through emission so enabling protection cannot race
-        // an anonymous initial snapshot. No state writer holds a lock while emitting.
-        if socket
-            .emit(
-                if versioned {
-                    "state_snapshot"
-                } else {
-                    "initial_state"
-                },
-                &initial,
-            )
-            .is_err()
-        {
-            let _ = socket.clone().disconnect();
-        }
-        drop(state);
-        socket.on("state_resync", async |socket: SocketRef| {
-            if let Some(session) = socket.extensions.get::<SocketSession>() {
-                session.resync.notify_one();
-            }
-        });
+        };
+        Self::register_commands(&socket, app);
         let weak = Arc::downgrade(app);
-        let outgoing = socket.clone();
         self.tasks.spawn(async move {
-            let mut previous = initial;
             loop {
                 let force = tokio::select! {
                     biased;
-                    _ = cancelled.cancelled() => break,
-                    _ = account.shutdown.cancelled() => { let _ = outgoing.clone().disconnect(); break; },
-                    _ = resync.notified() => true,
-                    result = changes.changed() => { if result.is_err() { break; } false },
+                    _ = session.cancelled.cancelled() => break,
+                    _ = account.shutdown.cancelled() => {
+                        let _ = socket.clone().disconnect();
+                        break;
+                    }
+                    _ = session.resync.notified() => true,
+                    result = changes.changed() => {
+                        if result.is_err() { break; }
+                        false
+                    }
                     result = notifications.recv() => {
-                        if matches!(result, Err(tokio::sync::broadcast::error::RecvError::Closed)) { break; }
-                        if let Ok(value) = result {
-                            let Some(app) = weak.upgrade() else { break };
-                            let auth = app.auth.state.lock().await;
-                            if !Self::allowed(&outgoing, &auth) || outgoing.emit("notification", &value).is_err() {
-                                let _ = outgoing.clone().disconnect(); break;
-                            }
-                        }
+                        let Some(app) = weak.upgrade() else { break };
+                        if !app.sockets.send_notification(&socket, result).await { break; }
                         continue;
                     }
                 };
                 let Some(app) = weak.upgrade() else { break };
                 let next = account.snapshot.read().await.clone();
-                if !force && next.revision <= previous.revision { continue; }
-                let patch = crate::app::projection::StatePatch::between(&previous, &next);
-                let auth = app.auth.state.lock().await;
-                if !Self::allowed(&outgoing, &auth) { let _ = outgoing.clone().disconnect(); break; }
-                let sent = if force {
-                    outgoing.emit(if versioned { "state_snapshot" } else { "initial_state" }, &next).is_ok()
-                } else if versioned {
-                    outgoing.emit("state_patch", &patch).is_ok()
-                } else {
-                    legacy_patch(&outgoing, &previous, &next)
-                };
-                if !sent { let _ = outgoing.clone().disconnect(); break; }
+                if !force && next.revision <= previous.revision {
+                    continue;
+                }
+                let patch = (versioned && !force)
+                    .then(|| crate::app::projection::StatePatch::between(&previous, &next));
+                let sent = app
+                    .sockets
+                    .send_authorized(&socket, || {
+                        if force {
+                            socket.emit(session.feed.snapshot_event(), &next).is_ok()
+                        } else if let Some(patch) = patch {
+                            socket.emit("state_patch", &patch).is_ok()
+                        } else {
+                            legacy_patch(&socket, &previous, &next)
+                        }
+                    })
+                    .await;
+                if !sent {
+                    break;
+                }
                 previous = next;
             }
         });
+    }
+
+    fn register_commands(socket: &SocketRef, app: &Arc<App>) {
         for (event, command) in [
             ("request_reload", Command::Refresh { clear_cache: false }),
             ("request_login", Command::ConfirmOAuth),
@@ -195,7 +173,7 @@ impl SocketHub {
                     let Some(account) = socket
                         .extensions
                         .get::<SocketSession>()
-                        .and_then(|session| session.account.clone())
+                        .and_then(|session| session.feed.account())
                     else {
                         return;
                     };
@@ -213,17 +191,16 @@ impl SocketHub {
                 let Some(account) = socket
                     .extensions
                     .get::<SocketSession>()
-                    .and_then(|session| session.account.clone())
+                    .and_then(|session| session.feed.account())
                 else {
                     return;
                 };
                 let wanted_items = account.snapshot.read().await.wanted_items.clone();
-                let auth = app.auth.state.lock().await;
-                if Self::allowed(&socket, &auth) {
-                    let _ = socket.emit("wanted_items_update", &wanted_items);
-                } else {
-                    let _ = socket.disconnect();
-                }
+                app.sockets
+                    .send_authorized(&socket, || {
+                        socket.emit("wanted_items_update", &wanted_items).is_ok()
+                    })
+                    .await;
             }
         });
     }
@@ -232,22 +209,67 @@ impl SocketHub {
         let mut changes = app.accounts.subscribe();
         let mut notifications = app.accounts.notifications.subscribe();
         let initial = app.accounts.overview().await;
+        let mut revision = initial.revision;
+        let Some(session) = self
+            .open_session(&socket, app, Feed::Overview, &initial)
+            .await
+        else {
+            return;
+        };
+        let weak = Arc::downgrade(app);
+        self.tasks.spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = session.cancelled.cancelled() => break,
+                    _ = session.resync.notified() => {},
+                    result = changes.changed() => {
+                        if result.is_err() { break; }
+                        // Reading the initial overview can itself publish a new revision.
+                        if *changes.borrow_and_update() <= revision { continue; }
+                    }
+                    result = notifications.recv() => {
+                        let Some(app) = weak.upgrade() else { break };
+                        if !app.sockets.send_notification(&socket, result).await { break; }
+                        continue;
+                    }
+                }
+                let Some(app) = weak.upgrade() else { break };
+                let overview = app.accounts.overview().await;
+                revision = overview.revision;
+                if !app
+                    .sockets
+                    .send_authorized(&socket, || socket.emit("accounts", &overview).is_ok())
+                    .await
+                {
+                    break;
+                }
+            }
+        });
+    }
+
+    async fn open_session<T: Serialize + Sync>(
+        &self,
+        socket: &SocketRef,
+        app: &App,
+        feed: Feed,
+        initial: &T,
+    ) -> Option<SocketSession> {
         let token = token_from_headers(&socket.req_parts().headers);
+        // Keep authorization locked through the first emission. No snapshot lock is held.
         let auth = self.auth.state.lock().await;
         let now = unix_now();
         if !auth.allowed(&token, now) {
-            let _ = socket.disconnect();
-            return;
+            let _ = socket.clone().disconnect();
+            return None;
         }
-        let cancelled = app.shutdown.child_token();
-        let resync = Arc::new(Notify::new());
-        socket.extensions.insert(SocketSession {
-            account: None,
-            token: token.clone(),
-            cancelled: cancelled.clone(),
-            resync: resync.clone(),
-            versioned: true,
-        });
+        let session = SocketSession {
+            feed,
+            token,
+            cancelled: app.shutdown.child_token(),
+            resync: Arc::new(Notify::new()),
+        };
+        socket.extensions.insert(session.clone());
         socket.on_disconnect(async |socket: SocketRef| {
             if let Some(session) = socket.extensions.remove::<SocketSession>() {
                 session.cancelled.cancel();
@@ -258,39 +280,47 @@ impl SocketHub {
                 session.resync.notify_one();
             }
         });
-        if auth.enabled() {
-            let remaining = expiry_delay(auth.expires_at(&token).unwrap_or(now), now);
-            let expiring = socket.clone();
-            self.tasks
-                .spawn(expire_after(remaining, cancelled.clone(), move || {
-                    let _ = expiring.disconnect();
-                }));
-        }
-        if socket.emit("accounts", &initial).is_err() {
+        if socket.emit(session.feed.snapshot_event(), initial).is_err() {
             let _ = socket.clone().disconnect();
+            return None;
         }
-        drop(auth);
-        let weak = Arc::downgrade(app);
-        self.tasks.spawn(async move {
-            loop {
-                let event = tokio::select! { biased;
-                    _ = cancelled.cancelled() => break,
-                    _ = resync.notified() => None,
-                    result = changes.changed() => { if result.is_err() { break; } None },
-                    result = notifications.recv() => match result { Ok(value) => Some(value), Err(_) => continue },
-                };
-                let Some(app) = weak.upgrade() else { break; };
-                let overview = if event.is_none() { Some(app.accounts.overview().await) } else { None };
-                let auth = app.auth.state.lock().await;
-                if !Self::allowed(&socket, &auth) { let _ = socket.clone().disconnect(); break; }
-                let sent = match (event, overview) {
-                    (Some(event), _) => socket.emit("notification", &event),
-                    (_, Some(overview)) => socket.emit("accounts", &overview),
-                    _ => continue,
-                };
-                if sent.is_err() { let _ = socket.clone().disconnect(); break; }
+        if auth.enabled() {
+            let remaining = expiry_delay(auth.expires_at(&session.token).unwrap_or(now), now);
+            let expiring = socket.clone();
+            self.tasks.spawn(expire_after(
+                remaining,
+                session.cancelled.clone(),
+                move || {
+                    let _ = expiring.disconnect();
+                },
+            ));
+        }
+        Some(session)
+    }
+
+    async fn send_notification(
+        &self,
+        socket: &SocketRef,
+        result: Result<crate::app::Notification, tokio::sync::broadcast::error::RecvError>,
+    ) -> bool {
+        use tokio::sync::broadcast::error::RecvError;
+        match result {
+            Ok(event) => {
+                self.send_authorized(socket, || socket.emit("notification", &event).is_ok())
+                    .await
             }
-        });
+            Err(RecvError::Lagged(_)) => true,
+            Err(RecvError::Closed) => false,
+        }
+    }
+
+    async fn send_authorized(&self, socket: &SocketRef, send: impl FnOnce() -> bool) -> bool {
+        let auth = self.auth.state.lock().await;
+        if Self::allowed(socket, &auth) && send() {
+            return true;
+        }
+        let _ = socket.clone().disconnect();
+        false
     }
 
     fn allowed(socket: &SocketRef, state: &crate::auth::AuthState) -> bool {
@@ -318,7 +348,7 @@ impl SocketHub {
                     if socket
                         .extensions
                         .get::<SocketSession>()
-                        .is_some_and(|session| !session.versioned)
+                        .is_some_and(|session| matches!(session.feed, Feed::Legacy(_)))
                         && socket.emit(event, data).is_err()
                     {
                         let _ = socket.disconnect();

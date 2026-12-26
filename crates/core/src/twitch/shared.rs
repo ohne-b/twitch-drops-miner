@@ -266,8 +266,7 @@ mod tests {
         for _ in 0..4 {
             held.push(shared.discovery.acquire(&cancel).await.unwrap());
         }
-        let start = Instant::now();
-        let mut workers = vec![];
+        let mut traffic = Vec::new();
         for user in 1..=20 {
             let mut http = super::super::tests::http(&server);
             // Give the unused OAuth endpoint a distinct origin, as in production.
@@ -288,7 +287,7 @@ mod tests {
             channel.broadcast_id = Some(format!("broadcast{user}"));
             channel.beacon_url = Some(http.endpoints.web.clone());
             let client = TwitchClient::new(Arc::new(http), &session);
-            workers.push(tokio::spawn(async move {
+            traffic.push(async move {
                 assert!(
                     client
                         .send_watch(&mut channel, chrono::Utc::now())
@@ -296,8 +295,11 @@ mod tests {
                         .unwrap()
                 );
                 assert_eq!(client.current_drop(user).await.unwrap(), None);
-            }));
+            });
         }
+        // Time all accounts together, excluding sequential TLS client setup on the test thread.
+        let start = Instant::now();
+        let workers: Vec<_> = traffic.into_iter().map(tokio::spawn).collect();
         tokio::time::timeout(Duration::from_secs(12), async {
             for worker in workers {
                 worker.await.unwrap();

@@ -13,11 +13,10 @@ import {
 } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { hasUnsavedDrafts } from './useAutosave';
-import { io } from 'socket.io-client';
+import { connectOverview } from './transport';
 import { ApiError, request } from '../shared/lib/api';
 import { isDesktop } from '../shared/lib/platform';
-import { onBrowserResume } from './browserResume';
-import type { Snapshot, OAuth, AuthStatus } from '../shared/lib/types';
+import type { Snapshot, OAuth } from '../shared/lib/types';
 
 export interface AccountSummary {
   id: string;
@@ -151,36 +150,47 @@ export function AccountsProvider({ children }: { children: ReactNode }) {
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, []);
-  const receive = useCallback((value: AccountsOverview) => {
-    if (!value || !Array.isArray(value.accounts)) return;
-    if (current.current?.instance === value.instance && current.current.revision > value.revision)
-      return;
-    current.current = value;
-    for (const id of views.current.keys())
+  const receive = useCallback(
+    (value: AccountsOverview, source: 'subscription' | 'request' = 'subscription') => {
+      if (!value || !Array.isArray(value.accounts)) return;
+      // A delayed HTTP response must not re-enable account commands after a disconnect.
+      if (source === 'subscription') setConnected(true);
+      if (current.current?.instance === value.instance && current.current.revision > value.revision)
+        return;
+      current.current = value;
+      const ids = new Set(value.accounts.map((account) => account.id));
+      for (const id of views.current.keys())
+        if (id !== 'shared' && id !== 'none' && !ids.has(id)) {
+          views.current.delete(id);
+          routes.current.delete(id);
+        }
+      setOverview(value);
+      setError('');
+      const requested = new URLSearchParams(latestLocation.current.search).get('account');
+      const desired = requested ?? selection.current ?? savedSelection();
+      const next =
+        desired && ids.has(desired) ? desired : requested ? null : (value.accounts[0]?.id ?? null);
+      selection.current = next;
+      setSelected(next);
+      if (next) rememberSelection(next);
+      if (requested && !next) setError('account_not_found');
+    },
+    [],
+  );
+  const refresh = useCallback(
+    async (signal?: AbortSignal) => {
+      const previous = current.current;
+      const value = await request<AccountsOverview>('/api/accounts', undefined, 'GET', signal);
+      // A socket snapshot from a restarted miner supersedes reads from the old process.
       if (
-        id !== 'shared' &&
-        id !== 'none' &&
-        !value.accounts.some((account) => account.id === id)
-      ) {
-        views.current.delete(id);
-        routes.current.delete(id);
-      }
-    setOverview(value);
-    setConnected(true);
-    setError('');
-    const requested = new URLSearchParams(latestLocation.current.search).get('account');
-    const desired = requested ?? selection.current ?? savedSelection();
-    const next =
-      value.accounts.find((account) => account.id === desired)?.id ??
-      (requested ? null : (value.accounts[0]?.id ?? null));
-    selection.current = next;
-    setSelected(next);
-    if (next) rememberSelection(next);
-    if (requested && !next) setError('account_not_found');
-  }, []);
-  const refresh = useCallback(async () => {
-    receive(await request<AccountsOverview>('/api/accounts'));
-  }, [receive]);
+        signal?.aborted ||
+        (current.current !== previous && current.current?.instance !== value.instance)
+      )
+        return;
+      receive(value, 'request');
+    },
+    [receive],
+  );
   useEffect(() => {
     const requested = new URLSearchParams(location.search).get('account');
     if (!requested || !current.current) return;
@@ -234,70 +244,16 @@ export function AccountsProvider({ children }: { children: ReactNode }) {
         controller.abort();
       };
     }
-    const socket = io({ autoConnect: false, query: { protocol: '2', account: 'overview' } });
-    let reconnectTimer: number | undefined;
-    let failures = 0;
-    const checkAuth = (reconnect = false) => {
-      void request<AuthStatus>('/api/auth/status', undefined, 'GET', controller.signal)
-        .then((auth) => {
-          if (disposed) return;
-          if (!auth.authenticated) window.dispatchEvent(new Event('auth-expired'));
-          else if (reconnect && navigator.onLine) {
-            clearTimeout(reconnectTimer);
-            reconnectTimer = window.setTimeout(
-              () => socket.connect(),
-              Math.min(1000 * 2 ** Math.min(failures++, 4), 10_000),
-            );
-          }
-        })
-        .catch(() => {});
-    };
-    socket.on('accounts', (value) => {
-      failures = 0;
-      receive(value);
-    });
-    socket.on('disconnect', (reason) => {
+    const subscription = connectOverview(receive, (failed) => {
       setConnected(false);
-      if (reason !== 'io client disconnect') checkAuth(reason === 'io server disconnect');
+      if (failed) setError('request_failed');
     });
-    socket.on('connect_error', () => {
-      setConnected(false);
-      setError('request_failed');
-      checkAuth();
-    });
-    socket.on('notification', (value: { title: string; message: string }) => {
-      if ('Notification' in window && Notification.permission === 'granted')
-        new Notification(value.title, { body: value.message });
-    });
-    const offline = () => {
-      socket.disconnect();
-      setConnected(false);
-    };
-    const online = () => socket.connect();
-    window.addEventListener('offline', offline);
-    window.addEventListener('online', online);
-    const stopResume = onBrowserResume((restored) => {
-      if (disposed || !navigator.onLine) return;
-      if (!restored && socket.connected) {
-        socket.emit('state_resync');
-        return;
-      }
-      setConnected(false);
-      socket.disconnect().connect();
-    });
-    socket.connect();
-    void refresh().catch(() => {
-      if (!disposed) setError('request_failed');
+    void refresh(controller.signal).catch(() => {
+      if (!controller.signal.aborted && !current.current) setError('request_failed');
     });
     return () => {
-      disposed = true;
       controller.abort();
-      clearTimeout(reconnectTimer);
-      stopResume();
-      window.removeEventListener('offline', offline);
-      window.removeEventListener('online', online);
-      socket.removeAllListeners();
-      socket.disconnect();
+      subscription.close();
     };
   }, [receive, refresh]);
 

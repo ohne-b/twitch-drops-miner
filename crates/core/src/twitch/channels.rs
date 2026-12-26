@@ -248,9 +248,9 @@ impl TwitchClient {
             .filter(|c| c.can_mine(settings, now))
             .map(|c| (*c, c.mining_priority(settings, now)))
             .collect();
-        channels.sort_by_key(|c| {
+        channels.sort_by_cached_key(|c| {
             (
-                channel_priority(c, &mineable),
+                channel_priority(c, &mineable).unwrap_or(MiningPriority::Unavailable),
                 Reverse(c.acl_based),
                 Reverse(c.viewers),
                 c.identity.id,
@@ -530,13 +530,12 @@ fn directory_channel(raw: &Value, game: &Game) -> Option<Channel> {
 fn channel_priority(
     channel: &Channel,
     campaigns: &[(&Campaign, MiningPriority)],
-) -> MiningPriority {
+) -> Option<MiningPriority> {
     campaigns
         .iter()
         .filter(|(c, _)| c.matches_channel(channel))
         .map(|(_, priority)| *priority)
         .min()
-        .unwrap_or(MiningPriority::Unavailable)
 }
 
 pub fn select_channel(
@@ -546,6 +545,20 @@ pub fn select_channel(
     now: DateTime<Utc>,
     current: Option<u64>,
     manual: Option<u64>,
+) -> Option<u64> {
+    select_channel_avoiding(channels, campaigns, settings, now, current, manual, |_| {
+        false
+    })
+}
+
+pub(crate) fn select_channel_avoiding(
+    channels: &[Channel],
+    campaigns: &[Campaign],
+    settings: &Settings,
+    now: DateTime<Utc>,
+    current: Option<u64>,
+    manual: Option<u64>,
+    avoided: impl Fn(u64) -> bool,
 ) -> Option<u64> {
     if let Some(id) = manual {
         return channels
@@ -558,27 +571,24 @@ pub fn select_channel(
         .filter(|c| c.can_mine(settings, now))
         .map(|c| (c, c.mining_priority(settings, now)))
         .collect();
-    let eligible = |channel: &&Channel| campaigns.iter().any(|(c, _)| c.matches_channel(channel));
-    let best = channels.iter().filter(eligible).min_by_key(|c| {
-        (
-            channel_priority(c, &campaigns),
-            Reverse(c.acl_based),
-            Reverse(c.viewers),
-            c.identity.id,
-        )
-    })?;
-    if let Some(current) = channels
+    // A cooldown lowers rank without making the last eligible stream unavailable.
+    // Prefer the current stream among equals before considering viewers or ID.
+    channels
         .iter()
-        .filter(eligible)
-        .find(|c| Some(c.identity.id) == current)
-        && (
-            channel_priority(current, &campaigns),
-            Reverse(current.acl_based),
-        ) <= (channel_priority(best, &campaigns), Reverse(best.acl_based))
-    {
-        return Some(current.identity.id);
-    }
-    Some(best.identity.id)
+        .filter_map(|channel| {
+            let priority = channel_priority(channel, &campaigns)?;
+            let id = channel.identity.id;
+            Some((
+                avoided(id),
+                priority,
+                Reverse(channel.acl_based),
+                Some(id) != current,
+                Reverse(channel.viewers),
+                id,
+            ))
+        })
+        .min()
+        .map(|(_, _, _, _, _, id)| id)
 }
 
 #[cfg(test)]

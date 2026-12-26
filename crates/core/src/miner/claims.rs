@@ -57,6 +57,49 @@ impl Mining {
         true
     }
 
+    pub(super) async fn complete_claim(
+        &mut self,
+        id: String,
+        attempted_at: chrono::DateTime<Utc>,
+        announce: bool,
+        now: Instant,
+    ) -> Result<(), TwitchError> {
+        use crate::app::activity::{ActivityEvent, Category, Severity};
+
+        self.recover_claims(&HashMap::new()).await?;
+        for campaign in &mut self.campaigns {
+            let Some(index) = campaign.drops.iter().position(|drop| drop.id == id) else {
+                continue;
+            };
+            let drop = &mut campaign.drops[index];
+            if self
+                .unclaimed_inventory
+                .get(&id)
+                .is_none_or(|at| *at <= attempted_at)
+            {
+                drop.mark_claimed(attempted_at);
+            }
+            if announce {
+                let mut event = ActivityEvent::new(
+                    "status.claimed_drop",
+                    Category::Claims,
+                    Severity::Info,
+                    &[("drop", &drop.name)],
+                );
+                event.drop_id = Some(drop.id.clone());
+                event.campaign_id = Some(campaign.id.clone());
+                self.app.record_activity(event).await;
+                self.app
+                    .notify_claimed(self.client.user_id, campaign, &campaign.drops[index]);
+            }
+            break;
+        }
+        self.claim_retry.remove(&id);
+        self.claim_wait = Some((id, now + Duration::from_secs(4), 0));
+        self.publish = true;
+        Ok(())
+    }
+
     pub(super) async fn recover_claims(
         &mut self,
         awards: &HashMap<String, chrono::DateTime<Utc>>,

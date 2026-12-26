@@ -610,6 +610,44 @@ test('an unavailable account stops subscriptions and Retry reconnects the same s
   ).toBe(true);
 });
 
+test('a late overview cannot replace a live account or enable writes after disconnect', async ({
+  page,
+  request,
+}) => {
+  await seed(request);
+  const stale = await overview(request);
+  stale.instance = 'previous-process';
+  stale.accounts = stale.accounts.filter((account) => account.id !== second);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(
+    '**/api/accounts',
+    async (route) => {
+      await held;
+      await route.fulfill({ json: stale });
+    },
+    { times: 1 },
+  );
+  const response = page.waitForResponse('**/api/accounts');
+  await page.goto(`/settings?account=${second}#account`);
+  const add = page.getByRole('button', { name: 'Add account', exact: true });
+  await expect(add).toBeEnabled();
+  // Keep the HTTP response deliverable while the sockets are disconnected.
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await expect(add).toBeDisabled();
+  release();
+  await (await response).finished();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  await expect(page.locator('.account-trigger').filter({ visible: true })).toContainText(
+    'Account 2',
+  );
+  await expect(add).toBeDisabled();
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(add).toBeEnabled();
+});
+
 test('offline account management disables writes and reconnects without changing the viewed account', async ({
   page,
   request,

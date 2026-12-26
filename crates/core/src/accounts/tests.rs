@@ -154,6 +154,14 @@ async fn accepted_login_confirmation_stays_visible_and_only_wakes_oauth_once() {
 async fn original_files_stay_in_place_and_profiles_have_independent_storage_and_identity() {
     let (directory, manager) = manager().await;
     assert_eq!(manager.primary.data.path, directory.path());
+    assert!(Arc::ptr_eq(
+        &manager.resolve_account(None).await.unwrap(),
+        &manager.primary
+    ));
+    assert!(matches!(
+        manager.resolve_account(Some("missing")).await,
+        Err(Error::NotFound)
+    ));
     let original = std::fs::read(directory.path().join("twitch_session.json")).unwrap();
     let id = add(&manager, 73).await;
     let second = manager.account(&id).await.unwrap();
@@ -168,7 +176,10 @@ async fn original_files_stay_in_place_and_profiles_have_independent_storage_and_
     assert!(manager.identity_matches(PRIMARY, 42).await);
     assert!(!manager.identity_matches(PRIMARY, 73).await);
     assert!(manager.identity_matches(&id, 73).await);
-    assert!(matches!(manager.sole_account().await, Err(Error::Required)));
+    assert!(matches!(
+        manager.resolve_account(None).await,
+        Err(Error::Required)
+    ));
     assert!(manager.account("../primary").await.is_err());
     assert!(Arc::ptr_eq(&manager.primary.telegram, &second.telegram));
     second

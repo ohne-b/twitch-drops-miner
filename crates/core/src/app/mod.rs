@@ -6,7 +6,7 @@ pub mod state;
 
 use crate::{
     config::Settings,
-    dto::{RefreshState, SettingsView, Snapshot},
+    dto::{SettingsView, Snapshot},
     random_hex,
     store::{CampaignArchive, DataDirectory, History},
 };
@@ -190,35 +190,15 @@ impl Application {
 
     // Repeated refresh requests join the current work, including work queued by the UI.
     pub async fn begin_inventory_refresh(&self) -> (u64, bool) {
-        let refresh = {
-            let mut snapshot = self.snapshot.write().await;
-            let refresh = &mut snapshot.inventory_refresh;
-            if refresh.state == RefreshState::Refreshing {
-                return (refresh.sequence, false);
-            }
-            refresh.sequence += 1;
-            refresh.state = RefreshState::Refreshing;
-            refresh.error = None;
-            refresh.clone()
-        };
-        (refresh.sequence, true)
+        self.snapshot.write().await.inventory_refresh.begin()
     }
 
     pub async fn finish_inventory_refresh(&self, sequence: u64, error: Option<String>) {
-        {
-            let mut snapshot = self.snapshot.write().await;
-            let refresh = &mut snapshot.inventory_refresh;
-            if refresh.sequence != sequence || refresh.state != RefreshState::Refreshing {
-                return;
-            }
-            refresh.sequence += 1;
-            refresh.state = if error.is_some() {
-                RefreshState::Failed
-            } else {
-                RefreshState::Refreshed
-            };
-            refresh.error = error;
-        };
+        self.snapshot
+            .write()
+            .await
+            .inventory_refresh
+            .finish(sequence, error);
     }
 
     pub async fn refresh_inventory(self: &Arc<Self>) -> Result<(), AppError> {

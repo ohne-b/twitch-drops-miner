@@ -144,6 +144,10 @@ impl Default for Settings {
 pub struct InvalidSettings;
 
 impl Settings {
+    pub(crate) fn has_mining_selection(&self) -> bool {
+        !self.games_to_watch.is_empty() || self.auto_mine_badges || self.auto_mine_emotes
+    }
+
     pub fn from_saved(value: Value) -> Result<Self, InvalidSettings> {
         let mut result: Self = serde_json::from_value(value).map_err(|_| InvalidSettings)?;
         result.connection_quality = result.connection_quality.clamp(1, 6);

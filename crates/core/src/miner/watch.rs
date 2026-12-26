@@ -99,36 +99,6 @@ impl Mining {
         });
     }
 
-    pub(super) fn apply_manual(&mut self, intent: &Intent) {
-        if intent.manual_revision != self.seen.manual_revision
-            && let Some(login) = &intent.channel_login
-        {
-            self.lookup = Some((login.clone(), intent.manual_revision));
-            self.manual_pending = Some(login.clone());
-            self.manual_error = None;
-            self.seen.manual_revision = intent.manual_revision;
-            self.next_retry = Instant::now();
-            self.publish = true;
-            return;
-        }
-        if intent.manual_revision != self.seen.manual_revision
-            && (intent.selected.is_none() || self.channels_loaded)
-        {
-            self.lookup = None;
-            self.manual_pending = None;
-            self.manual_error = None;
-            self.manual = intent.selected.and_then(|id| {
-                self.channels.iter().find(|c| c.identity.id == id)?;
-                Some(ManualSelection::new(id, intent.manual_duration))
-            });
-            self.seen.manual_revision = intent.manual_revision;
-            if intent.selected.is_some() && self.manual.is_none() {
-                self.manual_error = Some(message("gui.channels.not_found", &[]));
-            }
-            self.publish = true;
-        }
-    }
-
     pub(super) async fn event(&mut self, event: Event) -> Result<(), TwitchError> {
         match event {
             Event::Unauthorized => return Err(TwitchError::Unauthorized),
@@ -365,26 +335,17 @@ impl Mining {
             self.manual = None;
             self.publish = true;
         }
-        let mut next = select_channel(
+        let checked_at = Instant::now();
+        self.avoided.retain(|_, until| checked_at < *until);
+        let next = select_channel_avoiding(
             &self.channels,
             &self.campaigns,
             settings,
             now,
             self.watching,
             self.manual.map(|manual| manual.channel),
+            |id| self.avoided.contains_key(&id),
         );
-        self.avoided.retain(|_, until| Instant::now() < *until);
-        if self.manual.is_none() && next.is_some_and(|id| self.avoided.contains_key(&id)) {
-            // Keep a failing stream only when no other eligible stream exists.
-            let others: Vec<_> = self
-                .channels
-                .iter()
-                .filter(|c| !self.avoided.contains_key(&c.identity.id))
-                .cloned()
-                .collect();
-            let current = self.watching.filter(|id| !self.avoided.contains_key(id));
-            next = select_channel(&others, &self.campaigns, settings, now, current, None).or(next);
-        }
         if next != self.watching {
             self.cancel_watch();
             self.playback = None;
@@ -424,27 +385,100 @@ impl Mining {
         }
     }
 
-    pub(super) fn finish_manual(
+    pub(super) fn accept_beacon(
         &mut self,
-        result: Result<Option<Channel>, TwitchError>,
+        channel: Channel,
         requested_at: Instant,
-        duration: Option<Duration>,
-    ) -> Option<&'static str> {
-        let mut resolved = match result {
-            Ok(Some(resolved)) => resolved,
-            Ok(None) => return Some("gui.channels.not_found"),
-            Err(_) => return Some("gui.channels.lookup_failed"),
+        at: Instant,
+    ) -> bool {
+        let id = channel.identity.id;
+        if self.watching != Some(id)
+            || self
+                .beacon_events
+                .get(&id)
+                .is_some_and(|event| *event > requested_at)
+        {
+            return false;
+        }
+        let Some(current) = self
+            .channels
+            .iter_mut()
+            .find(|c| c.identity.id == id && c.broadcast_id == channel.broadcast_id)
+        else {
+            return false;
         };
-        self.preserve_channel_events(std::slice::from_mut(&mut resolved), requested_at);
-        let id = resolved.identity.id;
-        self.channels.retain(|c| c.identity.id != id);
-        self.channels.insert(0, resolved.clone());
-        self.channels
-            .truncate(crate::twitch::channels::MAX_CHANNELS);
-        self.channel_events.insert(id, Instant::now());
-        self.beacon_events.insert(id, Instant::now());
-        self.manual = Some(ManualSelection::new(id, duration));
-        self.channels_dirty = true;
-        None
+        // A delayed metadata refresh cannot restore an invalidated beacon address.
+        if current.beacon_url != channel.beacon_url {
+            current.beacon_url = channel.beacon_url;
+            self.beacon_events.insert(id, at);
+        }
+        true
+    }
+
+    pub(super) fn watch_failed(&mut self, id: u64, now: Instant) -> bool {
+        self.refresh_channels.insert(id, now);
+        self.watch_failures += 1;
+        if self.watch_failures < 3 {
+            return false;
+        }
+        tracing::warn!(
+            failures = self.watch_failures,
+            "Repeated watch failures; renewing Twitch connections"
+        );
+        if self.manual.is_none() {
+            self.avoided.insert(id, now + FAILED_CHANNEL_COOLDOWN);
+        }
+        true
+    }
+
+    pub(super) fn apply_poll(
+        &mut self,
+        channel: u64,
+        requested_at: Instant,
+        current: Option<&(String, u32)>,
+        settings: &Settings,
+        now: Instant,
+    ) {
+        if settings.mining_paused
+            || self.watching != Some(channel)
+            || requested_at < self.watch_started
+            || requested_at < self.last_inventory
+            || self
+                .channel_events
+                .get(&channel)
+                .is_some_and(|at| *at > requested_at)
+        {
+            return;
+        }
+        let newer_progress = self
+            .last_progress
+            .as_ref()
+            .is_some_and(|(_, at)| *at > requested_at);
+        let confirmed = newer_progress
+            || current.is_some_and(|(id, minutes)| {
+                let accepted = self.confirm(id, *minutes, settings);
+                if accepted && self.reported_drop(id, channel, settings).is_some() {
+                    self.last_progress = Some((id.clone(), now));
+                }
+                accepted && self.progress_eligible(id, channel, settings)
+            });
+        if let Some((claimed, _, attempts)) = self.claim_wait.take() {
+            if current.is_some_and(|(id, _)| id == &claimed) && attempts < 7 {
+                self.claim_wait = Some((claimed, now + Duration::from_secs(2), attempts + 1));
+            } else {
+                self.next_watch = now;
+            }
+        } else if !confirmed && self.manual.is_none() {
+            let watching = self.channels.iter().find(|c| c.identity.id == channel);
+            for campaign in &mut self.campaigns {
+                if watching.is_some_and(|c| campaign.can_watch(c, settings, Utc::now()))
+                    && campaign.bump_estimates(settings, Utc::now())
+                {
+                    self.refresh = true;
+                    self.channels_dirty = true;
+                }
+            }
+            self.publish = true;
+        }
     }
 }

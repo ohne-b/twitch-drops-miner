@@ -465,6 +465,14 @@ impl AccountManager {
             .ok_or(Error::NotFound)
     }
 
+    /// Only legacy requests without an ID can fall back to the sole visible profile.
+    pub async fn resolve_account(&self, id: Option<&str>) -> Result<Arc<Application>, Error> {
+        match id {
+            Some(id) => self.account(id).await,
+            None => self.sole_account().await,
+        }
+    }
+
     pub async fn sole_account(&self) -> Result<Arc<Application>, Error> {
         let id = {
             let registry = self.registry.lock().await;
@@ -527,13 +535,8 @@ impl AccountManager {
     }
 
     pub(crate) async fn telegram_account(&self) -> Result<Arc<Application>, Error> {
-        let registry = self.registry.lock().await;
-        let selected = registry.telegram_account.clone();
-        drop(registry);
-        match selected {
-            Some(id) => self.account(&id).await,
-            None => self.sole_account().await,
-        }
+        let selected = self.registry.lock().await.telegram_account.clone();
+        self.resolve_account(selected.as_deref()).await
     }
 }
 

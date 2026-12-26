@@ -1,3 +1,5 @@
+use tokio::sync::watch;
+
 use super::*;
 
 const RESTART_DELAY: Duration = Duration::from_secs(5);
@@ -20,6 +22,13 @@ impl Restarts {
         let delay = RESTART_DELAY * (1 << self.failures.min(6));
         self.failures = self.failures.saturating_add(1);
         delay
+    }
+}
+
+impl Generation {
+    async fn stop(self) {
+        self.cancel.cancel();
+        let _ = self.task.await;
     }
 }
 
@@ -49,10 +58,11 @@ impl Miner {
         let confirmation = confirmed.clone();
         let task = tokio::spawn(async move {
             // The delay belongs to the replacement, so its owner keeps serving commands.
-            tokio::select! {biased;
-                _=stopped.cancelled()=>return Err(TwitchError::Cancelled),
-                _=woken.notified()=>{},
-                _=tokio::time::sleep(delay)=>{},
+            tokio::select! {
+                biased;
+                _ = stopped.cancelled() => return Err(TwitchError::Cancelled),
+                _ = woken.notified() => {}
+                _ = tokio::time::sleep(delay) => {}
             }
             run_generation(
                 app,
@@ -85,78 +95,105 @@ impl Miner {
             let mut generation =
                 self.start(settings.clone(), resume.clone(), intent.subscribe(), delay);
             let mut started = Instant::now() + std::mem::take(&mut delay);
-            loop {
-                tokio::select! {biased;
-                    _=self.app.shutdown.cancelled()=>{
-                        while let Ok(request)=self.commands.try_recv(){
-                            if matches!(request.command,Command::Logout){self.logout(generation,request.complete).await;return Ok(());}
-                            let _=request.complete.send(Err("Miner is shutting down".into()));
+            let result = loop {
+                let request = tokio::select! {
+                    biased;
+                    _ = self.app.shutdown.cancelled() => {
+                        self.shutdown_generation(generation).await;
+                        return Ok(());
+                    }
+                    request = self.commands.recv() => request,
+                    result = &mut generation.task => break result,
+                };
+                let Some(CommandRequest { command, complete }) = request else {
+                    generation.stop().await;
+                    return Ok(());
+                };
+                match command {
+                    Command::Logout => {
+                        self.logout(generation, complete).await;
+                        *resume.lock().await = Resume::default();
+                        intent.send_replace(Intent::default());
+                        break Ok(Ok(()));
+                    }
+                    Command::Shutdown => self.app.shutdown.cancel(),
+                    Command::ConfirmOAuth => generation.confirmed.notify_one(),
+                    Command::SettingsChanged => {
+                        let changed = {
+                            let current = self.app.settings.read().await;
+                            current.proxy != settings.proxy
+                                || current.connection_quality != settings.connection_quality
+                        };
+                        if changed {
+                            generation.stop().await;
+                            let _ = complete.send(Ok(()));
+                            break Ok(Ok(()));
                         }
-                        generation.cancel.cancel();let _=generation.task.await;return Ok(());
-                    },
-                    request=self.commands.recv()=>{
-                        let Some(request)=request else {generation.cancel.cancel();let _=generation.task.await;return Ok(())};
-                        match request.command {
-                            Command::Logout=>{self.logout(generation,request.complete).await;*resume.lock().await=Resume::default();intent.send_replace(Intent::default());restarts.reset();break;},
-                            Command::Shutdown=>{
-                                self.app.shutdown.cancel();
-                                let _=request.complete.send(Ok(()));
-                            },
-                            Command::ConfirmOAuth=>{generation.confirmed.notify_one();let _=request.complete.send(Ok(()));},
-                            Command::SettingsChanged=>{
-                                let current=self.app.settings.read().await.clone();
-                                if current.proxy!=settings.proxy || current.connection_quality!=settings.connection_quality {
-                                    generation.cancel.cancel();let _=generation.task.await;
-                                    restarts.reset();
-                                    let _=request.complete.send(Ok(()));break;
-                                }
-                                intent.send_modify(|intent|intent.settings=intent.settings.wrapping_add(1));
-                                let _=request.complete.send(Ok(()));
-                            },
-                            command=>{
-                                // An explicit refresh retries a generation still waiting to start
-                                // and restarts the delay; its lifetime counts from now.
-                                if matches!(command,Command::Refresh{..}) && Instant::now()<started {
-                                    started=Instant::now();restarts.reset();generation.retry.notify_one();
-                                }
-                                intent.send_modify(|intent|match command {
-                                    Command::Refresh{clear_cache}=>{intent.refresh=intent.refresh.wrapping_add(1);if clear_cache{intent.clear=intent.clear.wrapping_add(1);}},
-                                    Command::SelectChannel(id,duration)=>{intent.channel_login=None;intent.selected=Some(id);intent.manual_duration=duration;intent.manual_revision=intent.manual_revision.wrapping_add(1);},
-                                    Command::MineChannel(login,duration)=>{intent.channel_login=Some(login);intent.selected=None;intent.manual_duration=duration;intent.manual_revision=intent.manual_revision.wrapping_add(1);},
-                                    Command::ExitManual=>{intent.channel_login=None;intent.selected=None;intent.manual_revision=intent.manual_revision.wrapping_add(1);},
-                                    _=>{},
-                                });
-                                let _=request.complete.send(Ok(()));
-                            },
+                        intent.send_modify(|v| v.settings = v.settings.wrapping_add(1));
+                    }
+                    Command::Refresh { clear_cache } => {
+                        // An explicit refresh wakes a delayed replacement. Count its lifetime from now.
+                        if Instant::now() < started {
+                            started = Instant::now();
+                            restarts.reset();
+                            generation.retry.notify_one();
                         }
-                    },
-                    result=&mut generation.task=>{
-                        match result {
-                            Ok(Err(TwitchError::Unauthorized))=>{
-                                *resume.lock().await=Resume::default();
-                                intent.send_replace(Intent::default());
-                                if remove_session(&self.app).await.is_err(){self.app.activity("gui.backend.session_storage",&[]).await;}
-                                reset_session(&self.app).await;
-                                restarts.reset();
-                            },
-                            Ok(Err(TwitchError::Cancelled))|Ok(Ok(()))=>restarts.reset(),
-                            Ok(Err(error))=>{
-                                let sequence=self.app.snapshot.read().await.inventory_refresh.sequence;
-                                self.app.finish_inventory_refresh(sequence,Some(message("gui.redesign.refresh_failed_detail",&[]))).await;
-                                self.app.activity("gui.backend.twitch_error",&[("error",&error.to_string())]).await;
-                                delay=restarts.delay(Instant::now().saturating_duration_since(started));
-                            },
-                            Err(_)=>{
-                                self.app.activity("gui.backend.worker_failed",&[]).await;
-                                self.app.shutdown.cancel();return Err(TwitchError::InvalidResponse);
-                            },
-                        }
-                        break;
-                    },
+                        intent.send_modify(|v| v.request_refresh(clear_cache));
+                    }
+                    Command::SelectChannel(id, duration) => {
+                        intent.send_modify(|v| v.select(WatchTarget::Channel(id, duration)));
+                    }
+                    Command::MineChannel(login, duration) => {
+                        intent.send_modify(|v| v.select(WatchTarget::Login(login, duration)));
+                    }
+                    Command::ExitManual => intent.send_modify(|v| v.select(WatchTarget::Automatic)),
+                }
+                let _ = complete.send(Ok(()));
+            };
+            match result {
+                Ok(Err(TwitchError::Unauthorized)) => {
+                    *resume.lock().await = Resume::default();
+                    intent.send_replace(Intent::default());
+                    if remove_session(&self.app).await.is_err() {
+                        self.app.activity("gui.backend.session_storage", &[]).await;
+                    }
+                    reset_session(&self.app).await;
+                    restarts.reset();
+                }
+                Ok(Err(TwitchError::Cancelled) | Ok(())) => restarts.reset(),
+                Ok(Err(error)) => {
+                    let sequence = self.app.snapshot.read().await.inventory_refresh.sequence;
+                    self.app
+                        .finish_inventory_refresh(
+                            sequence,
+                            Some(message("gui.redesign.refresh_failed_detail", &[])),
+                        )
+                        .await;
+                    self.app
+                        .activity("gui.backend.twitch_error", &[("error", &error.to_string())])
+                        .await;
+                    delay = restarts.delay(Instant::now().saturating_duration_since(started));
+                }
+                Err(_) => {
+                    self.app.activity("gui.backend.worker_failed", &[]).await;
+                    self.app.shutdown.cancel();
+                    return Err(TwitchError::InvalidResponse);
                 }
             }
         }
         Ok(())
+    }
+
+    async fn shutdown_generation(&mut self, generation: Generation) {
+        // Shutdown can win the select even when logout is already queued.
+        while let Ok(request) = self.commands.try_recv() {
+            if matches!(request.command, Command::Logout) {
+                self.logout(generation, request.complete).await;
+                return;
+            }
+            let _ = request.complete.send(Err("Miner is shutting down".into()));
+        }
+        generation.stop().await;
     }
 
     pub(super) async fn logout(
@@ -170,11 +207,14 @@ impl Miner {
         // process shutdown starts. No new login can overlap credential removal.
         loop {
             tokio::select! {
-                _=&mut generation.task=>break,
-                request=self.commands.recv()=>{
-                    let Some(request)=request else {let _=generation.task.await;break};
-                    self.during_logout(request,&mut requests);
-                },
+                _ = &mut generation.task => break,
+                request = self.commands.recv() => {
+                    let Some(request) = request else {
+                        let _ = generation.task.await;
+                        break;
+                    };
+                    self.during_logout(request, &mut requests);
+                }
             }
         }
         while let Ok(request) = self.commands.try_recv() {
@@ -355,7 +395,11 @@ pub(super) async fn authenticate(
                 }
             }
         };
-        tokio::select! {biased;_=cancel.cancelled()=>return Err(TwitchError::Cancelled),_=tokio::time::sleep(delay)=>{}}
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(TwitchError::Cancelled),
+            _ = tokio::time::sleep(delay) => {}
+        }
     }
 }
 pub(super) async fn save_session(app: &Arc<App>, session: &Session) -> Result<(), TwitchError> {

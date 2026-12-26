@@ -25,31 +25,8 @@ pub struct Error {
 
 impl From<AppError> for Error {
     fn from(value: AppError) -> Self {
-        let status = match value {
-            AppError::Account(error) => {
-                if matches!(error, twitch_drops_miner_core::accounts::Error::NotFound) {
-                    404
-                } else {
-                    409
-                }
-            }
-            AppError::Telegram(error) => {
-                if error == twitch_drops_miner_core::notifications::Error::Conflict {
-                    409
-                } else {
-                    400
-                }
-            }
-            AppError::ShuttingDown | AppError::LoginRequired | AppError::SettingsConflict => 409,
-            AppError::InvalidRequest
-            | AppError::InvalidSettings
-            | AppError::InvalidChannel
-            | AppError::InvalidManualDuration => 400,
-            AppError::ChannelNotFound => 404,
-            AppError::Unavailable => 503,
-        };
         Self {
-            status,
+            status: value.status().as_u16(),
             detail: value.to_string(),
         }
     }
@@ -212,11 +189,10 @@ pub async fn app_request(
             }
             manager.primary.clone()
         } else {
-            match account {
-                Some(id) => manager.account(&id).await,
-                None => manager.sole_account().await,
-            }
-            .map_err(AppError::from)?
+            manager
+                .resolve_account(account.as_deref())
+                .await
+                .map_err(AppError::from)?
         };
         tokio::select! {
             biased;
@@ -268,11 +244,10 @@ pub async fn state_open(
         return Err(AppError::InvalidRequest.into());
     }
     let manager = state.accounts().await?;
-    let app = match account {
-        Some(id) => manager.account(&id).await,
-        None => manager.sole_account().await,
-    }
-    .map_err(AppError::from)?;
+    let app = manager
+        .resolve_account(account.as_deref())
+        .await
+        .map_err(AppError::from)?;
     let snapshot = app.snapshot.read().await.clone();
     let mut slot = state.subscription.lock().await;
     if let Some(previous) = slot.take() {

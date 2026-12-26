@@ -99,15 +99,14 @@ impl axum::extract::FromRequestParts<Arc<App>> for AccountApp {
             .get::<axum::extract::OriginalUri>()
             .map(|uri| &uri.0)
             .unwrap_or(&parts.uri);
-        let result = if let Some(path) = uri.path().strip_prefix("/api/accounts/") {
-            state
-                .accounts
-                .account(path.split('/').next().unwrap_or_default())
-                .await
-        } else {
-            state.accounts.sole_account().await
-        };
-        result
+        let id = uri
+            .path()
+            .strip_prefix("/api/accounts/")
+            .and_then(|path| path.split('/').next());
+        state
+            .accounts
+            .resolve_account(id)
+            .await
             .map(Self)
             .map_err(|error| AppError::from(error).into())
     }
@@ -148,43 +147,14 @@ impl ApiError {
     fn invalid() -> Self {
         Self(StatusCode::BAD_REQUEST, "invalid_request")
     }
-    fn unavailable() -> Self {
-        Self(StatusCode::SERVICE_UNAVAILABLE, "request_failed")
-    }
 }
+
 impl From<AppError> for ApiError {
     fn from(error: AppError) -> Self {
-        match error {
-            AppError::Account(error) => Self(
-                if matches!(error, crate::accounts::Error::NotFound) {
-                    StatusCode::NOT_FOUND
-                } else {
-                    StatusCode::CONFLICT
-                },
-                error.code(),
-            ),
-            AppError::Telegram(error) => Self(
-                if error == twitch_drops_miner_core::notifications::Error::Conflict {
-                    StatusCode::CONFLICT
-                } else {
-                    StatusCode::BAD_REQUEST
-                },
-                error.code(),
-            ),
-            AppError::InvalidRequest => Self::invalid(),
-            AppError::InvalidManualDuration => {
-                Self(StatusCode::BAD_REQUEST, "invalid_manual_duration")
-            }
-            AppError::InvalidChannel => Self(StatusCode::BAD_REQUEST, "invalid_channel"),
-            AppError::ChannelNotFound => Self(StatusCode::NOT_FOUND, "channel_not_found"),
-            AppError::ShuttingDown => Self(StatusCode::CONFLICT, "shutting_down"),
-            AppError::LoginRequired => Self(StatusCode::CONFLICT, "twitch_login_required"),
-            AppError::SettingsConflict => Self(StatusCode::CONFLICT, "settings_conflict"),
-            AppError::InvalidSettings => Self(StatusCode::BAD_REQUEST, "invalid_settings"),
-            AppError::Unavailable => Self::unavailable(),
-        }
+        Self(error.status(), error.code())
     }
 }
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (self.0, Json(json!({"detail":self.1}))).into_response()
