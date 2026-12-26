@@ -1,3 +1,5 @@
+use tokio::sync::watch;
+
 use super::*;
 
 const RESTART_DELAY: Duration = Duration::from_secs(5);

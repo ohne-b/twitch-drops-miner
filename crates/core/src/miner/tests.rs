@@ -1,3 +1,6 @@
+use tokio::sync::watch;
+
+use super::claims::claim;
 use super::session::{Restarts, authenticate, reset_session};
 use super::*;
 
@@ -23,9 +26,9 @@ mod progress;
 mod receipts;
 mod restarts;
 mod selection;
-mod watching;
 mod transitions;
 mod validation;
+mod watching;
 
 async fn miner(server: &MockServer) -> (tempfile::TempDir, Mining, watch::Sender<Intent>, PubSub) {
     let dir = tempfile::tempdir().unwrap();
@@ -75,10 +78,8 @@ async fn finish_job(mining: &mut Mining, pool: &PubSub) {
     let completed = tokio::time::timeout(Duration::from_secs(5), mining.jobs.join_next())
         .await
         .unwrap()
-        .unwrap()
         .unwrap();
-    mining.busy.remove(&completed.kind);
-    mining.complete(completed.job, pool).await.unwrap();
+    mining.finish_job(completed, pool).await.unwrap();
 }
 
 async fn requests_to(server: &MockServer, matches: impl Fn(&wiremock::Request) -> bool) -> usize {

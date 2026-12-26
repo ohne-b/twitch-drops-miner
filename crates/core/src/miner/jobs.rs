@@ -1,0 +1,322 @@
+use super::*;
+use crate::app::activity::{ActivityEvent, Category, Severity};
+use tokio::task::JoinError;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum JobKind {
+    Manual,
+    Inventory,
+    Channels,
+    Watch,
+    Playback,
+    Poll,
+    Claim,
+    Update,
+    Notification,
+}
+
+pub(super) enum Job {
+    Manual {
+        revision: u64,
+        requested_at: Instant,
+        result: Box<Result<Option<Channel>, TwitchError>>,
+    },
+    Inventory {
+        result: Result<Inventory, TwitchError>,
+        requested_at: chrono::DateTime<Utc>,
+        refresh_sequence: u64,
+    },
+    Channels {
+        result: Result<Vec<Channel>, TwitchError>,
+        requested_at: Instant,
+    },
+    Watch {
+        channel: Box<Channel>,
+        result: Result<bool, TwitchError>,
+        requested_at: Instant,
+        at: Instant,
+    },
+    Playback {
+        state: Box<Playback>,
+        requested_at: Instant,
+        cancel: CancellationToken,
+        result: Result<(), TwitchError>,
+    },
+    Poll {
+        channel: u64,
+        requested_at: Instant,
+        result: Result<Option<(String, u32)>, TwitchError>,
+    },
+    Claim {
+        id: String,
+        announce: bool,
+        attempted_at: chrono::DateTime<Utc>,
+        result: Result<ClaimOutcome, TwitchError>,
+    },
+    Update {
+        result: Result<Vec<Channel>, TwitchError>,
+        requested_at: Instant,
+    },
+    Notification(Result<(), TwitchError>),
+}
+
+pub(super) struct CompletedJob {
+    epoch: u64,
+    kind: JobKind,
+    job: Job,
+}
+
+impl Job {
+    fn activity(&self) -> ActivityEvent {
+        let (operation, category) = match self {
+            Self::Manual { .. } => ("manual", Category::Mining),
+            Self::Inventory { .. } => ("inventory", Category::Inventory),
+            Self::Channels { .. } => ("channels", Category::Mining),
+            Self::Watch { .. } => ("watch", Category::Mining),
+            Self::Playback { .. } => ("playback", Category::Mining),
+            Self::Poll { .. } => ("progress", Category::Mining),
+            Self::Claim { .. } => ("claim", Category::Claims),
+            Self::Update { .. } => ("streams", Category::Mining),
+            Self::Notification(_) => ("notification", Category::Account),
+        };
+        let mut event = ActivityEvent::new(
+            "gui.backend.twitch_error",
+            category,
+            Severity::Warning,
+            &[("operation", operation)],
+        );
+        match self {
+            Self::Watch { channel, .. } => event.channel_id = Some(channel.identity.id),
+            Self::Playback { state, .. } => event.channel_id = Some(state.channel),
+            Self::Poll { channel, .. } => event.channel_id = Some(*channel),
+            Self::Claim { id, .. } => event.drop_id = Some(id.clone()),
+            _ => {}
+        }
+        event
+    }
+}
+
+impl Mining {
+    pub(super) fn spawn(
+        &mut self,
+        kind: JobKind,
+        future: impl Future<Output = Job> + Send + 'static,
+    ) {
+        let epoch = self.epoch;
+        self.busy.insert(kind);
+        let abort = self.jobs.spawn(async move {
+            CompletedJob {
+                epoch,
+                kind,
+                job: future.await,
+            }
+        });
+        if kind == JobKind::Watch {
+            self.watch_abort = Some(abort);
+        }
+    }
+
+    pub(super) async fn finish_job(
+        &mut self,
+        result: Result<CompletedJob, JoinError>,
+        pool: &PubSub,
+    ) -> Result<(), TwitchError> {
+        let completed = match result {
+            Ok(completed) => completed,
+            // Only beacons are aborted directly. Playback returns its cancellation token.
+            Err(error) if error.is_cancelled() => {
+                self.busy.remove(&JobKind::Watch);
+                self.watch_abort = None;
+                return Ok(());
+            }
+            Err(_) => return Err(TwitchError::InvalidResponse),
+        };
+        self.busy.remove(&completed.kind);
+        match completed.kind {
+            JobKind::Watch => self.watch_abort = None,
+            JobKind::Playback => self.playback_cancel = None,
+            _ => {}
+        }
+        // A cache clear fences old reads, but never discards a durable claim receipt.
+        if completed.epoch == self.epoch || matches!(completed.job, Job::Claim { .. }) {
+            self.complete(completed.job, pool).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn complete(&mut self, job: Job, pool: &PubSub) -> Result<(), TwitchError> {
+        let settings = self.app.settings.read().await.clone();
+        let now = Instant::now();
+        let mut activity = job.activity();
+        let shared_retry = !matches!(
+            job,
+            Job::Inventory { .. } | Job::Playback { .. } | Job::Notification(_)
+        );
+
+        // Ignored or inconclusive results return early. Only a successful operation
+        // recovers earlier failures for the same channel or drop.
+        let result = match job {
+            Job::Manual {
+                revision,
+                requested_at,
+                result,
+            } => {
+                let succeeded = result.is_ok();
+                self.complete_lookup(revision, requested_at, *result, pool)?;
+                if !succeeded {
+                    return Ok(());
+                }
+                Ok(())
+            }
+            Job::Inventory {
+                result: Ok(inventory),
+                requested_at,
+                refresh_sequence,
+            } => {
+                let complete = inventory.status.available;
+                self.apply_inventory(inventory, requested_at, refresh_sequence, &settings, now)
+                    .await?;
+                if !complete {
+                    return Ok(());
+                }
+                Ok(())
+            }
+            Job::Inventory {
+                result: Err(error),
+                refresh_sequence,
+                ..
+            } => {
+                self.app
+                    .finish_inventory_refresh(
+                        refresh_sequence,
+                        Some(message("gui.redesign.refresh_failed_detail", &[])),
+                    )
+                    .await;
+                self.refresh = false;
+                self.next_refresh = now + Duration::from_secs(60);
+                self.next_progress_refresh = self.next_refresh;
+                Err(error)
+            }
+            Job::Channels {
+                result: Ok(channels),
+                requested_at,
+            } => {
+                self.replace_channels(channels, requested_at, pool);
+                if self.watching.is_none() {
+                    self.idle_status(&settings).await;
+                }
+                Ok(())
+            }
+            Job::Channels {
+                result: Err(error), ..
+            } => {
+                self.channels_dirty = true;
+                Err(error)
+            }
+            Job::Update {
+                result,
+                requested_at,
+            } => result.map(|channels| self.update_channels(channels, requested_at)),
+            Job::Playback {
+                state,
+                requested_at,
+                cancel,
+                result,
+            } => {
+                if cancel.is_cancelled() {
+                    // Keep acknowledged segments across pause, never revive a cancelled URL.
+                    if let Some(current) = &mut self.playback {
+                        current.retain_checks(&state);
+                    }
+                    return Ok(());
+                }
+                if result == Err(TwitchError::Unauthorized) {
+                    return Err(TwitchError::Unauthorized);
+                }
+                if requested_at < self.watch_started
+                    || settings.mining_paused
+                    || self.watching != Some(state.channel)
+                    || !self.channels.iter().any(|c| state.matches(c))
+                {
+                    return Ok(());
+                }
+                self.playback = Some(*state);
+                result
+            }
+            Job::Watch {
+                channel,
+                result,
+                requested_at,
+                at,
+            } => {
+                if let Err(error @ (TwitchError::Unauthorized | TwitchError::Cancelled)) = result {
+                    return Err(error);
+                }
+                let id = channel.identity.id;
+                if settings.mining_paused || !self.accept_beacon(*channel, requested_at, at) {
+                    return Ok(());
+                }
+                if result == Ok(true) {
+                    self.watch_failures = 0;
+                    self.next_watch = at + WATCH_INTERVAL;
+                    self.poll_at = Some(at + PROGRESS_DELAY);
+                    self.check_watch_progress(id, &settings);
+                    Ok(())
+                } else {
+                    let error = result.err().unwrap_or(TwitchError::Network);
+                    if self.watch_failed(id, now) {
+                        return Err(error);
+                    }
+                    Err(error)
+                }
+            }
+            Job::Poll {
+                channel,
+                requested_at,
+                result,
+            } => {
+                self.apply_poll(
+                    channel,
+                    requested_at,
+                    result.as_ref().ok().and_then(Option::as_ref),
+                    &settings,
+                    now,
+                );
+                result.map(|_| ())
+            }
+            Job::Claim {
+                id,
+                result: Ok(ClaimOutcome::Claimed),
+                announce,
+                attempted_at,
+            } => {
+                self.complete_claim(id, attempted_at, announce, now).await?;
+                Ok(())
+            }
+            Job::Claim {
+                result: Ok(ClaimOutcome::Disabled),
+                ..
+            } => return Ok(()),
+            Job::Claim { id, result, .. } => {
+                self.claim_retry.insert(id, now + Duration::from_secs(60));
+                let Err(error) = result else { return Ok(()) };
+                Err(error)
+            }
+            Job::Notification(result) => result,
+        };
+        match result {
+            Ok(()) => self.app.recover_activity(&activity).await,
+            Err(error @ (TwitchError::Unauthorized | TwitchError::Cancelled)) => return Err(error),
+            Err(error) => {
+                if shared_retry {
+                    self.next_retry = now + Duration::from_secs(10);
+                }
+                let description = error.to_string();
+                activity.message = message("gui.backend.twitch_error", &[("error", &description)]);
+                activity.args.insert("error".into(), description);
+                self.app.record_activity(activity).await;
+            }
+        }
+        Ok(())
+    }
+}

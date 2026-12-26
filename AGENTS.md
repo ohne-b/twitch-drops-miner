@@ -59,7 +59,8 @@ Do not add forwarding hierarchies or speculative traits with one implementation.
 | `auth.rs`, `origin.rs` | Dashboard passwords/sessions, origin and cookie policy |
 | `twitch/` | OAuth, bounded HTTP/GQL, inventory/catalog, playlist/segment checks, beacon telemetry, PubSub shards |
 | `app/` | Application commands/settings, typed Activity, revisioned snapshot publication and patches |
-| `miner/` | Session supervision, owned jobs, watches and claims |
+| `miner/` | Session supervision, channel updates, watches and claims |
+| `miner/schedule.rs`, `miner/jobs.rs` | Select due work, own job completion and discard stale results except durable claims |
 | `miner/inventory.rs`, `miner/projection.rs` | Reconcile account evidence by campaign and drop ID, then publish dashboard state and refresh completion together |
 | `store/records.rs` | Frozen version-one archive/journal records, independent of runtime presentation fields |
 | `web/` | Axum HTTP, Socketioxide, protected snapshots and embedded frontend |

@@ -457,7 +457,7 @@ async fn inventory_recovery_before_claim_completion_preserves_evidence_and_first
         let mut notifications = miner.app.notifications.subscribe();
         miner.campaigns[0].drops[0].claim_id = Some("instance".into());
         miner.schedule(&Settings::default()).await;
-        let completed = miner.jobs.join_next().await.unwrap().unwrap();
+        let completed = miner.jobs.join_next().await.unwrap();
         let fresh_at = Utc::now();
         let mut fresh = miner.campaigns[0].clone();
         fresh.drops[0].confirmed_at = Some(fresh_at);
@@ -485,8 +485,7 @@ async fn inventory_recovery_before_claim_completion_preserves_evidence_and_first
             .await
             .unwrap();
         assert_eq!(miner.campaigns[0].drops[0].claimed, !fresh_request);
-        miner.busy.remove(&completed.kind);
-        miner.complete(completed.job, &pool).await.unwrap();
+        miner.finish_job(completed, &pool).await.unwrap();
         assert_eq!(miner.campaigns[0].drops[0].claimed, !fresh_request);
         if fresh_request {
             assert_eq!(miner.campaigns[0].drops[0].confirmed_at, Some(fresh_at));
@@ -497,4 +496,41 @@ async fn inventory_recovery_before_claim_completion_preserves_evidence_and_first
         assert!(notifications.try_recv().is_err());
         pool.close().await;
     }
+}
+
+#[tokio::test]
+async fn cache_clear_fences_queued_discovery_but_settles_a_completed_claim() {
+    let server = MockServer::start().await;
+    gql_mock(
+        &server,
+        |_| json!({"data":{"claimDropRewards":{"status":"ELIGIBLE_FOR_ALL"}}}),
+    )
+    .await;
+    let (dir, mut miner, intent, mut pool) = miner(&server).await;
+    miner.campaigns[0].drops[0].claim_id = Some("instance".into());
+    miner.schedule(&Settings::default()).await;
+    let claim = miner.jobs.join_next().await.unwrap();
+    let channels = miner.channels.clone();
+    miner.spawn(JobKind::Channels, async move {
+        Job::Channels {
+            result: Ok(channels),
+            requested_at: Instant::now(),
+        }
+    });
+    let discovery = miner.jobs.join_next().await.unwrap();
+    assert_eq!(miner.journal.lock().await.pending(42).len(), 1);
+    miner.app.history.lock().await.clear().unwrap();
+    intent.send_modify(|intent| {
+        intent.clear += 1;
+        intent.refresh += 1;
+    });
+    miner.apply_intent(&pool).await;
+    miner.finish_job(discovery, &pool).await.unwrap();
+    miner.finish_job(claim, &pool).await.unwrap();
+    assert!(miner.busy.is_empty());
+    assert!(miner.channels.is_empty());
+    assert!(!miner.channels_loaded);
+    assert!(miner.journal.lock().await.pending(42).is_empty());
+    assert_eq!(History::load(dir.path()).total(), 0);
+    pool.close().await;
 }
