@@ -1,0 +1,522 @@
+use super::*;
+
+#[tokio::test]
+async fn empty_current_drop_preserves_watching_polling_and_account_evidence() {
+    for manual in [false, true] {
+        for claim_wait in [false, true] {
+            let server = MockServer::start().await;
+            gql_mock(&server, |q| {
+                assert_eq!(q["operationName"], "DropCurrentSessionContext");
+                json!({"data":{"currentUser":{"dropCurrentSession":{
+                    "__typename":"DropCurrentSession", "channel":null,
+                    "currentMinutesWatched":0, "dropID":"", "game":null,
+                    "requiredMinutesWatched":0
+                }}}})
+            })
+            .await;
+            Mock::given(method("POST"))
+                .and(path("/beacon"))
+                .respond_with(ResponseTemplate::new(204))
+                .mount(&server)
+                .await;
+            let (dir, mut miner, _intent, mut pool) = miner(&server).await;
+            let settings = select(&mut miner).await;
+            if manual {
+                miner.manual = Some(ManualSelection::new(10, Some(Duration::from_secs(60))));
+            }
+            let selection = miner.manual;
+            if claim_wait {
+                miner.claim_wait = Some(("previous-reward".into(), Instant::now(), 0));
+            }
+            miner.channels[0].beacon_url =
+                Some(format!("{}/beacon", server.uri()).parse().unwrap());
+            miner.next_watch = Instant::now() + WATCH_INTERVAL;
+            let watch_due = miner.next_watch;
+            let retry_due = miner.next_retry;
+            let console = miner.app.snapshot.read().await.console.clone();
+            miner.poll_at = Some(Instant::now());
+            miner.schedule(&settings).await;
+            assert!(miner.busy.contains(&JobKind::Poll));
+            finish_job(&mut miner, &pool).await;
+
+            assert_eq!(miner.next_retry, retry_due, "no error-triggered backoff");
+            assert_eq!(miner.app.snapshot.read().await.console, console);
+            assert_eq!(miner.watching, Some(10));
+            assert_eq!(miner.manual, selection);
+            assert!(miner.claim_wait.is_none());
+            assert!(miner.last_progress.is_none());
+            let drop = &miner.campaigns[0].drops[0];
+            assert_eq!(drop.confirmed_minutes, 12);
+            assert!(drop.confirmed_at.is_some());
+            assert!(!drop.claimed);
+            assert!(drop.claim_id.is_none());
+            assert_eq!(drop.estimated_minutes, u32::from(!manual && !claim_wait));
+            assert_eq!(History::load(dir.path()).total(), 0);
+            if claim_wait {
+                assert!(
+                    miner.next_watch <= Instant::now(),
+                    "claim wait releases watching"
+                );
+            } else {
+                assert_eq!(miner.next_watch, watch_due, "keep normal watch cadence");
+                miner.schedule(&settings).await;
+                assert!(miner.jobs.is_empty(), "do not send an early watch event");
+                miner.next_watch = Instant::now();
+            }
+            miner.schedule(&settings).await;
+            assert!(miner.busy.contains(&JobKind::Watch));
+            finish_job(&mut miner, &pool).await;
+            assert!(
+                miner.poll_at.is_some(),
+                "acknowledged watches keep progress polling"
+            );
+            miner.poll_at = Some(Instant::now());
+            miner.schedule(&settings).await;
+            assert!(miner.busy.contains(&JobKind::Poll));
+            finish_job(&mut miner, &pool).await;
+            assert_eq!(miner.next_retry, retry_due);
+            pool.close().await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn unknown_progress_requests_inventory_without_fabricating_rewards_or_repeated_scans() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    miner
+        .event(Event::Progress {
+            id: "unknown".into(),
+            minutes: 1,
+        })
+        .await
+        .unwrap();
+    assert!(miner.refresh);
+    assert!(miner.last_progress.is_none());
+    assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 12);
+    miner.refresh = false;
+    miner
+        .event(Event::Progress {
+            id: "another-unknown".into(),
+            minutes: 2,
+        })
+        .await
+        .unwrap();
+    assert!(!miner.refresh);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    assert!(!miner.confirm("unknown", 3, &Settings::default()));
+    assert!(miner.refresh);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn progress_stays_confirmed_only_with_account_evidence_and_stalls_at_fifteen_estimates() {
+    for report in [None, Some(("unknown-drop", 12)), Some(("claimed-drop", 60))] {
+        let server = MockServer::start().await;
+        let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+        if report == Some(("claimed-drop", 60)) {
+            let mut claimed = miner.campaigns[0].drops[0].clone();
+            claimed.id = "claimed-drop".into();
+            claimed.mark_claimed(Utc::now());
+            miner.campaigns[0].drops.insert(0, claimed);
+        }
+        let target = miner.campaigns[0].drops.len() - 1;
+        let settings = select(&mut miner).await;
+        let confirmed = miner.campaigns[0].drops[target].confirmed_at;
+        for estimate in 1..=15 {
+            miner
+                .complete(
+                    Job::Poll {
+                        requested_at: Instant::now(),
+                        channel: 10,
+                        result: Ok(report.map(|(id, minutes)| (id.into(), minutes))),
+                    },
+                    &pool,
+                )
+                .await
+                .unwrap();
+            let drop = &miner.campaigns[0].drops[target];
+            assert_eq!(drop.estimated_minutes, estimate, "report={report:?}");
+            assert_eq!(drop.confirmed_minutes, 12, "report={report:?}");
+            assert_eq!(drop.confirmed_at, confirmed, "report={report:?}");
+            assert!(!drop.claimed, "report={report:?}");
+            miner.reselect(&settings).await;
+            assert_eq!(
+                miner.watching,
+                (estimate < 15).then_some(10),
+                "report={report:?}, estimate={estimate}"
+            );
+        }
+        miner
+            .event(Event::Progress {
+                id: "drop-one".into(),
+                minutes: 28,
+            })
+            .await
+            .unwrap();
+        assert_eq!(miner.campaigns[0].drops[target].estimated_minutes, 0);
+        assert_eq!(miner.campaigns[0].drops[target].confirmed_minutes, 28);
+        miner.reselect(&settings).await;
+        assert_eq!(miner.watching, Some(10), "report={report:?}");
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
+async fn conflicting_live_progress_uses_inventory_and_keeps_watching_until_reconciled() {
+    let server = MockServer::start().await;
+    let (dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let settings = select(&mut miner).await;
+    miner.confirm("drop-one", 42, &settings);
+    let requested_at = Utc::now();
+    let mut record = campaign_json("one");
+    record["timeBasedDrops"][0]["self"]["currentMinutesWatched"] = json!(23);
+    let campaign = Campaign::parse(&record, &HashMap::new(), Utc::now()).unwrap();
+    let confirmed_at = campaign.drops[0].confirmed_at;
+    miner
+        .complete(
+            Job::Inventory {
+                requested_at,
+                refresh_sequence: 0,
+                result: Ok(Inventory {
+                    campaigns: vec![campaign],
+                    status: InventoryStatus {
+                        available: true,
+                        ..Default::default()
+                    },
+                    awards: HashMap::new(),
+                    rejected_account_ids: HashSet::new(),
+                }),
+            },
+            &pool,
+        )
+        .await
+        .unwrap();
+    assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 23);
+    // Both live sources must remain provisional, including reported completion.
+    miner
+        .event(Event::Progress {
+            id: "drop-one".into(),
+            minutes: 43,
+        })
+        .await
+        .unwrap();
+    miner
+        .complete(
+            Job::Poll {
+                channel: 10,
+                requested_at: Instant::now(),
+                result: Ok(Some(("drop-one".into(), 60))),
+            },
+            &pool,
+        )
+        .await
+        .unwrap();
+    miner.reselect(&settings).await;
+    miner.publish(&settings).await.unwrap();
+    let snapshot = miner.app.snapshot.read().await;
+    let progress = snapshot.current_drop.as_ref().unwrap();
+    assert_eq!(progress.confirmed_minutes, 23);
+    assert_eq!(progress.confirmed_at, confirmed_at);
+    assert_eq!(snapshot.campaigns[0].drops[0].confirmed_minutes, 23);
+    assert_eq!(miner.watching, Some(10));
+    assert_eq!(History::load(dir.path()).total(), 0);
+    drop(snapshot);
+    // Missing live reports must not accumulate enough estimates to stop this reward.
+    for _ in 0..MAX_ESTIMATED_MINUTES + 1 {
+        assert!(!miner.campaigns[0].bump_estimates(&settings, Utc::now()));
+    }
+    assert!(miner.campaigns[0].can_watch(&miner.channels[0], &settings, Utc::now()));
+    // Only account completion resolves the disagreement; it is still not a claim.
+    record["timeBasedDrops"][0]["self"]["currentMinutesWatched"] = json!(60);
+    miner
+        .complete(
+            Job::Inventory {
+                requested_at: Utc::now(),
+                refresh_sequence: 0,
+                result: Ok(Inventory {
+                    campaigns: vec![Campaign::parse(&record, &HashMap::new(), Utc::now()).unwrap()],
+                    status: InventoryStatus {
+                        available: true,
+                        ..Default::default()
+                    },
+                    awards: HashMap::new(),
+                    rejected_account_ids: HashSet::new(),
+                }),
+            },
+            &pool,
+        )
+        .await
+        .unwrap();
+    miner.reselect(&settings).await;
+    assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 60);
+    assert!(miner.watching.is_none());
+    assert!(!miner.campaigns[0].drops[0].claimed);
+    assert_eq!(History::load(dir.path()).total(), 0);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn disputed_progress_survives_partial_refresh_and_same_account_renewal() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, intent, mut pool) = miner(&server).await;
+    let settings = select(&mut miner).await;
+    let drop = &mut miner.campaigns[0].drops[0];
+    drop.confirm(23, Utc::now());
+    drop.reported_minutes = Some(42);
+    drop.progress_disputed = true;
+    let inventory = |campaigns, available| Job::Inventory {
+        requested_at: Utc::now(),
+        refresh_sequence: 0,
+        result: Ok(Inventory {
+            campaigns,
+            status: InventoryStatus {
+                available,
+                ..Default::default()
+            },
+            awards: HashMap::new(),
+            rejected_account_ids: HashSet::new(),
+        }),
+    };
+    miner
+        .complete(inventory(vec![], false), &pool)
+        .await
+        .unwrap();
+    assert!(miner.campaigns[0].drops[0].progress_disputed);
+    miner.confirm("drop-one", 43, &settings);
+    assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 23);
+    // A public catalog record also supplies no new account evidence.
+    let mut record = campaign_json("one");
+    record["timeBasedDrops"][0]["self"] = serde_json::Value::Null;
+    let public = Campaign::parse(&record, &HashMap::new(), Utc::now()).unwrap();
+    miner
+        .complete(inventory(vec![public], true), &pool)
+        .await
+        .unwrap();
+    assert!(miner.campaigns[0].drops[0].progress_disputed);
+    assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 23);
+
+    let saved = miner.resume();
+    miner.campaigns.clear();
+    miner.restore(&saved);
+    assert!(miner.campaigns[0].drops[0].progress_disputed);
+    miner.confirm("drop-one", 60, &settings);
+    assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 23);
+    let mut other_account = miner.resume();
+    other_account.user_id = Some(miner.client.user_id + 1);
+    miner.campaigns.clear();
+    miner.restore(&other_account);
+    assert!(miner.campaigns.is_empty());
+    miner.restore(&saved);
+    // Neither a different campaign nor a replaced reward inherits a live counter.
+    let other = Campaign::parse(&campaign_json("other"), &HashMap::new(), Utc::now()).unwrap();
+    miner
+        .complete(inventory(vec![other], true), &pool)
+        .await
+        .unwrap();
+    assert!(!miner.campaigns[0].drops[0].progress_disputed);
+    assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 12);
+
+    miner.campaigns.clear();
+    miner.restore(&saved);
+    intent.send_modify(|intent| intent.clear += 1);
+    miner.apply_intent(&pool).await;
+    assert!(miner.resume().disputed_campaigns.is_empty());
+    pool.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn disputed_progress_retries_once_per_minute_without_claim_status_or_estimates() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let settings = select(&mut miner).await;
+    miner.status.checked_at = Some(Utc::now());
+    let drop = &mut miner.campaigns[0].drops[0];
+    drop.confirm(23, Utc::now());
+    drop.reported_minutes = Some(42);
+    drop.progress_disputed = true;
+    miner.next_watch = Instant::now() + Duration::from_secs(600);
+    miner.next_progress_refresh = Instant::now() + Duration::from_secs(60);
+    miner.busy.insert(JobKind::Inventory);
+    // Channel loss should show waiting for a channel, not waiting for a claim.
+    miner.event(Event::Offline(10)).await.unwrap();
+    miner.reselect(&settings).await;
+    miner.publish(&settings).await.unwrap();
+    assert_eq!(
+        miner.app.snapshot.read().await.mining.state,
+        crate::dto::MiningState::WaitingChannel
+    );
+    tokio::time::advance(Duration::from_secs(59)).await;
+    miner.schedule(&settings).await;
+    assert!(!miner.refresh);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    miner.schedule(&settings).await;
+    assert!(miner.refresh);
+    miner.refresh = false;
+    miner
+        .complete(
+            Job::Inventory {
+                requested_at: Utc::now(),
+                refresh_sequence: 0,
+                result: Err(TwitchError::Network),
+            },
+            &pool,
+        )
+        .await
+        .unwrap();
+    for _ in 0..5 {
+        miner.confirm("drop-one", 60, &settings);
+        miner.schedule(&settings).await;
+        assert!(!miner.refresh);
+    }
+    assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 23);
+    assert!(miner.campaigns[0].drops[0].progress_disputed);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    miner.schedule(&settings).await;
+    assert!(miner.refresh);
+    miner.refresh = false;
+    miner.campaigns[0].ends_at = Utc::now() - chrono::Duration::hours(24);
+    tokio::time::advance(Duration::from_secs(60)).await;
+    miner.schedule(&settings).await;
+    assert!(
+        !miner.refresh,
+        "expired disputes must stop reconciling at the claim deadline"
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn inventory_refresh_cannot_replace_progress_confirmed_after_the_request_started() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let before = Utc::now() - chrono::Duration::seconds(1);
+    miner.confirm("drop-one", 31, &Settings::default());
+    miner.campaigns[0].drops[0].estimated_minutes = MAX_ESTIMATED_MINUTES;
+    let inventory = Inventory {
+        rejected_account_ids: HashSet::new(),
+        awards: HashMap::new(),
+        campaigns: vec![
+            Campaign::parse(&campaign_json("one"), &HashMap::new(), Utc::now()).unwrap(),
+        ],
+        status: InventoryStatus {
+            available: true,
+            ..InventoryStatus::default()
+        },
+    };
+    miner
+        .complete(
+            Job::Inventory {
+                refresh_sequence: 0,
+                result: Ok(inventory),
+                requested_at: before,
+            },
+            &pool,
+        )
+        .await
+        .unwrap();
+    assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 31);
+    assert_eq!(
+        miner.campaigns[0].drops[0].estimated_minutes,
+        MAX_ESTIMATED_MINUTES
+    );
+    miner.publish(&Settings::default()).await.unwrap();
+    assert_eq!(
+        miner.app.snapshot.read().await.campaigns[0].drops[0].confirmed_minutes,
+        31
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn late_poll_cannot_erase_newer_pubsub_progress() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let settings = select(&mut miner).await;
+    let requested_at = Instant::now();
+    miner.confirm("drop-one", 31, &settings);
+    miner
+        .complete(
+            Job::Poll {
+                requested_at,
+                channel: 10,
+                result: Ok(Some(("drop-one".into(), 12))),
+            },
+            &pool,
+        )
+        .await
+        .unwrap();
+    let minutes = miner.campaigns[0].drops[0].confirmed_minutes;
+    pool.close().await;
+    assert_eq!(
+        minutes, 31,
+        "poll begun before PubSub confirmation must not replace it"
+    );
+}
+
+#[tokio::test]
+async fn claimed_reward_stays_complete_after_delayed_progress_event() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    miner.campaigns[0].drops[0].mark_claimed(Utc::now());
+    miner
+        .event(Event::Progress {
+            id: "drop-one".into(),
+            minutes: 12,
+        })
+        .await
+        .unwrap();
+    let minutes = miner.campaigns[0].drops[0].confirmed_minutes;
+    let claimed = miner.campaigns[0].drops[0].claimed;
+    pool.close().await;
+    assert!(claimed);
+    assert_eq!(minutes, 60, "claimed reward now shows partial progress");
+}
+
+#[tokio::test]
+async fn estimate_ceiling_fetches_inventory_and_resumes_watching() {
+    let server = MockServer::start().await;
+    gql_mock(&server, |query| {
+        assert_eq!(query["operationName"], "Inventory");
+        json!({"data":{"currentUser":{"inventory":{
+            "dropCampaignsInProgress":[campaign_json("one")], "gameEventDrops":[]
+        }}}})
+    })
+    .await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let settings = select(&mut miner).await;
+    for _ in 0..MAX_ESTIMATED_MINUTES {
+        miner
+            .complete(
+                Job::Poll {
+                    requested_at: Instant::now(),
+                    channel: 10,
+                    result: Ok(None),
+                },
+                &pool,
+            )
+            .await
+            .unwrap();
+    }
+    miner.reselect(&settings).await;
+    assert!(miner.watching.is_none());
+    miner.schedule(&settings).await;
+    finish_job(&mut miner, &pool).await;
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.url.path() == "/gql")
+            .count(),
+        1,
+        "stall recovery must fetch account inventory before the periodic refresh"
+    );
+    let drop = &miner.campaigns[0].drops[0];
+    assert_eq!(drop.estimated_minutes, 0);
+    assert_eq!(drop.confirmed_minutes, 12);
+    assert!(!drop.claimed);
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(10));
+    pool.close().await;
+}
