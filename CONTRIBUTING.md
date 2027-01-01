@@ -1,8 +1,35 @@
 # Contributing
 
-Read this guide before planning, editing, testing or reviewing. Its checklist applies to
-people and coding agents. The canonical repository is `ohne-b/twitch-drops-miner`, targeting
-`main`. Preserve the project's [PolyForm Noncommercial 1.0.0 license](LICENSE.md), full upstream license in
+Read this guide before planning, editing, testing or reviewing. Maintainers and coding
+agents must also follow the [review checklist](#review-checklist).
+
+## Pull requests
+
+1. Start from the latest [`main`](https://github.com/ohne-b/twitch-drops-miner) (`upstream/main` on a fork).
+   We prefer descriptive `feat/` or `fix/` branches, such as `fix/stale-progress`.
+2. Address **one problem per PR**. Keep commits focused and discuss large features or
+   refactors with a maintainer before starting. An agreed task covers its necessary
+   implementation and cleanup.
+3. Use **Conventional Commits** for every commit and PR title. Start with a type such
+   as `feat`, `fix` or `docs`. The scope is optional.
+   For example, `fix(dashboard): refresh progress after reconnecting`.
+4. [Check your work](#required-validation) and open a PR against `main` using the
+   [PR template](.github/pull_request_template.md). Explain what changed and why, and
+   link any related issue. Describe **what you tested and what you observed**.
+   Mention anything you couldn't check.
+5. If you used an AI agent, name the model and harness (the tool that ran the model)
+   on the last line of the PR description.
+
+For visible UI changes, attach **before and after screenshots** of the same view.
+Use the offline fixture and hide private details, including account names and device codes.
+
+Use a draft for work in progress. You can ask for review while CI runs.
+If changes on `main` affect your work or cause conflicts, update your branch and
+rerun the relevant checks. Maintainers handle review and merging.
+
+## Project scope and licensing
+
+Preserve the project's [PolyForm Noncommercial 1.0.0 license](LICENSE.md), full upstream license in
 [NOTICE.md](NOTICE.md), attribution and frontend asset licenses. Distribute both root
 license files with production images.
 
@@ -13,8 +40,6 @@ This is a personal, self-hosted hobby project. Channel-points mining and service
 for other users are outside the current scope. Multiple personal Twitch accounts share
 one installation while retaining separate credentials and mining state. The desktop application
 shares the mining core and dashboard with the self-hosted server.
-Discuss substantial features or refactoring with the maintainer first; an explicit task
-authorization covers its necessary implementation and cleanup.
 
 ## Report a problem
 
@@ -29,6 +54,12 @@ unredacted logs/settings. Report suspected vulnerabilities privately. Feature re
 should explain a concrete user problem, proposed behavior and acceptance criteria.
 
 ## Development
+
+Check `git status` and your diff. Stage only intended files and preserve other people's
+work. Keep conversation text, assistant branding and private details out of commits.
+On a fork, integrate `upstream/main` and push to your fork. You may rebase your own
+branch. Coordinate before rewriting shared history and use `--force-with-lease` only
+when authorized.
 
 Install Rust through rustup and Node.js 24. `rust-toolchain.toml` pins Rust and its
 fmt/Clippy components. Windows needs the Visual Studio C++ build tools. From the root:
@@ -106,39 +137,13 @@ headless Linux). Never package `desktop-fixture` for users. Its extra command an
 state are compiled out of production. Test release builds without that feature too.
 For manual UI checks, launch the built fixture directly with `--offline-preview`.
 
-## Pull requests
-
-1. Inspect the working tree and preserve others' changes. Start a descriptive `feat/` or
-   `fix/` branch from current canonical main. Use conventional commits without assistant branding.
-2. Implement one coherent change with backend unit/regression tests and frontend coverage
-   where practical. Reproduce bugs first; test meaningful success and failure behavior.
-3. Fetch and integrate current main before final validation/review, and again before merge
-   if it advances. Resolve conflicts deliberately and rerun affected checks.
-4. Obtain independent adversarial review. Keep an incomplete PR in draft.
-5. Use conventional merge-commit subjects with the PR number when merging is authorized;
-   do not use GitHub's default merge message. Submit through a PR; ordinary changes never go directly to main. Follow through on
-   findings and CI. Release publication requires separate explicit authorization.
-
-For a writable origin pointing to this repository:
-
-```bash
-git fetch origin
-git switch -c fix/short-description origin/main
-# Before final review/merge:
-git fetch origin
-git merge origin/main
-```
-
-For forks, use `upstream` pointing to the canonical repository in place of `origin` for
-integration, and push to your fork. Rebase is acceptable on a branch you own; coordinate
-before rewriting shared history and use `--force-with-lease` only when authorized.
-
 ## Required validation
 
-Run focused tests during development, then the baseline for code PRs:
-
-A successful CI run on the final revision supplies this baseline. Use focused local
-checks for the edited behavior; do not duplicate the complete CI run locally.
+For documentation, check wording, links and commands. For code, run focused tests
+during development. Reproduce bugs first, add backend unit and regression tests and
+cover frontend changes where practical. Test both success and failure cases.
+Successful CI on the final revision supplies the code baseline below. You don't
+need to repeat the whole run locally.
 
 ```bash
 npm --prefix frontend ci
@@ -216,13 +221,25 @@ artifacts can never be promoted by the release publisher. The final **Validation
 selected job to succeed and also runs for documentation/release-only PRs; use it as the required
 status check when configuring branch protection.
 
-## Independent adversarial review
+## For maintainers
 
-Every PR, including docs-only changes, needs a human or separate review agent that did
-not author it. An author's reread does not qualify. For agent-authored work, use a separate
-read-only reviewer when available; otherwise request an independent human. If neither is
-available, keep the PR in draft and state the gap. One implementation agent can still use
-a separate independent reviewer.
+Review the diff, checks and outstanding feedback against current `main`. Integrate
+the latest `main` before final validation and review, and again before merging if it
+advances. Resolve conflicts and rerun affected checks.
+
+Verify the public `ohne-b` identity and noreply address for both author and committer
+on maintainer commits. Preserve other contributors' authorship.
+Merge through a PR using a merge commit with a conventional subject and the PR
+number, such as `fix(dashboard): refresh progress after reconnecting (#123)`.
+Preserve published history. Merging, publishing a release and deploying each need
+separate authorization.
+
+### Independent adversarial review
+
+Arrange independent review for every PR, including documentation. Choose a human or
+a separate read-only review agent who didn't author the change. Pay particular
+attention to credentials, claims, saved data and updates. Keep incomplete PRs in
+draft, including release PRs awaiting validation or review.
 
 Provide the goal, final diff/revision, these instructions, acceptance criteria and actual
 test evidence. Ask for counterexamples involving correctness, security/privacy, missed
@@ -231,10 +248,11 @@ identity/role, reviewed commit, findings and resolutions. Explain rejected findi
 evidence. Have substantive fixes and later relevant changes rechecked. Unresolved blockers
 prevent readiness. Agent review does not replace required GitHub/maintainer approvals.
 
-Use the [PR template](.github/pull_request_template.md). Include incorporated main and
-tested head commits, exact validation results, relevant screenshots, independent review,
-and remaining limitations. Stage only intended files. Never fabricate results or weaken
-checks/policy to appear complete.
+Record the incorporated `main` and tested head commits, exact results and limitations
+in the review or handoff. Keep the PR description focused on the change and how it
+was checked. Never fabricate results or weaken checks to appear complete.
+
+### Review checklist
 
 - [ ] Latest canonical main is integrated and conflicts resolved.
 - [ ] Diff is focused and contains no secrets, local data or unrelated changes.
