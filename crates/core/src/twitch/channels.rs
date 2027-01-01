@@ -260,6 +260,13 @@ impl TwitchClient {
             let responses = self.batch(queries).await?;
             for (channel, responses) in channels.iter_mut().zip(responses.chunks_exact(2)) {
                 let user = &responses[0]["data"]["user"];
+                // StreamInfo resolves a login. A reassigned login cannot supply
+                // broadcast evidence for the original directory or saved ID.
+                if number(&user["id"]) != Some(channel.identity.id) {
+                    update_stream(channel, &Value::Null);
+                    channel.drops_enabled = false;
+                    continue;
+                }
                 update_stream(channel, user);
                 channel.drops_enabled = channel.online()
                     && values(&responses[1]["data"]["channel"]["viewerDropCampaigns"])
@@ -1019,8 +1026,10 @@ mod tests {
         let server = MockServer::start().await;
         gql_mock(&server, |q| match q["operationName"].as_str().unwrap() {
             "VideoPlayerStreamInfoOverlayChannel" => {
-                let live = q["variables"]["channel"] == "wanted";
-                json!({"data":{"user":{"stream":{"id":"stream","viewersCount":if live {1} else {10000}},"broadcastSettings":{"game":{"id":if live {"1"} else {"2"},"name":if live {"Rust"} else {"Other"}}}}}})
+                let login = q["variables"]["channel"].as_str().unwrap();
+                let live = login == "wanted";
+                let id = login.strip_prefix("unrelated").unwrap_or("999");
+                json!({"data":{"user":{"id":id,"stream":{"id":"stream","viewersCount":if live {1} else {10000}},"broadcastSettings":{"game":{"id":if live {"1"} else {"2"},"name":if live {"Rust"} else {"Other"}}}}}})
             },
             "DropsHighlightService_AvailableDrops" => json!({"data":{"channel":{"viewerDropCampaigns":[{"id":"one"}]}}}),
             other => panic!("unexpected operation {other}"),
@@ -1284,8 +1293,10 @@ mod tests {
         let server = MockServer::start().await;
         gql_mock(&server, |q| match q["operationName"].as_str().unwrap() {
             "VideoPlayerStreamInfoOverlayChannel" => {
-                let event = q["variables"]["channel"] == "event";
-                json!({"data":{"user":{"stream":{"id":"live","viewersCount":if event {1} else {10000}},"broadcastSettings":{"game":{"id":if event {"2"} else {"1"},"name":if event {"Event game"} else {"Rust"}}}}}})
+                let login = q["variables"]["channel"].as_str().unwrap();
+                let event = login == "event";
+                let id = login.strip_prefix("ordinary").unwrap_or("999");
+                json!({"data":{"user":{"id":id,"stream":{"id":"live","viewersCount":if event {1} else {10000}},"broadcastSettings":{"game":{"id":if event {"2"} else {"1"},"name":if event {"Event game"} else {"Rust"}}}}}})
             },
             "DropsHighlightService_AvailableDrops" => json!({"data":{"channel":{"viewerDropCampaigns":[{"id":"ordinary"},{"id":"event"}]}}}),
             other => panic!("unexpected operation {other}"),
@@ -1645,9 +1656,10 @@ mod tests {
             _=>panic!("unexpected query"),
         }).await;
         let client = TwitchClient::new(Arc::new(http(&server)), &session());
-        let mut channels = vec![channel(10)];
+        let mut channels = vec![channel(10), channel(11)];
         channels[0].beacon_url = Some(Url::parse("https://spade.twitch.tv/old").unwrap());
         client.update_channels(&mut channels).await.unwrap();
+        assert!(!channels[1].online() && !channels[1].drops_enabled);
         assert_eq!(channels[0].broadcast_id.as_deref(), Some("456"));
         assert!(channels[0].beacon_url.is_none());
         assert!(channels[0].viewers.is_none());
