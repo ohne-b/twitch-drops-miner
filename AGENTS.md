@@ -193,8 +193,9 @@ embed it and run without a build tool/runtime companion. Production builds never
   authenticated clients, cookies, account inventory or claim evidence.
 - Bulk pause/resume and preference copying capture target IDs and settings revisions. Apply
   each independently and report partial failures. Copy games/order, priority, automatic reward
-  rules, insufficient-time skipping, ignores and reward types; copying auto-claim is explicit. Do not copy pause, manual
-  selection, credentials, history, display filters, Connection or Telegram settings.
+  rules, insufficient-time skipping, ignores and reward types. Copying auto-claim is explicit.
+  Do not copy pause, reward targets, manual selection, credentials, history, display filters,
+  Connection or Telegram settings.
 - One Telegram bot handles all accounts. `/accounts` offers an owner-only paginated selector,
   independent of the viewed UI account; existing commands target that saved selection. Inline
   selections require a fresh issued nonce, matching private owner and bot identity and a valid
@@ -237,19 +238,37 @@ embed it and run without a build tool/runtime companion. Production builds never
 - Discovery does not select games. `games_to_watch` is the ordered Unicode-casefolded
   automatic allowlist. Opt-in auto_mine_badges/auto_mine_emotes default false and add matching
   watch rewards from other games, with dependency closure and existing benefit/ignore rules.
-  Selected games rank first; other campaigns rank by soonest end. Use the shared mining
-  policy for discovery, selection, estimates, progress eligibility and Up next. Display
-  filters remain separate. Empty with both options off means no automatic watch events. Mine selects a game across
-  eligible campaigns. An explicitly chosen manual channel overrides automatic selection
+  Selected games outrank these optional rewards, which rank by soonest campaign end.
+  Use the shared mining policy for discovery, selection, estimates, progress eligibility and
+  Up next. Display filters remain separate. Automatic watching requires a selected game,
+  an opted-in reward type or an explicit reward target. Mine selects a game across eligible
+  campaigns. An explicitly chosen manual channel overrides automatic selection
   without changing saved games, filters or priorities.
+- Each account can star one `reward_target` by campaign and drop ID. Omission preserves it,
+  null clears it. During its active window, prioritize that reward and its required branch
+  ahead of other automatic work, even from an unselected game. Preserve the saved games,
+  pause, manual channel, claim rules, filters, ignores and insufficient-time check.
+  Check the watch budget before offering a star, including on unselected games.
+  Preview upcoming targets in the one-hour Up next window without watching early.
+  Sort currently earnable campaigns before previews while preserving game grouping.
+  Fall back to the normal queue when blocked, unavailable, expired or watch-complete.
+  While a completed prerequisite awaits claim evidence, keep the target behind ready
+  work in Up next without reopening earlier steps or adding streams to discovery.
+  The saved pair stays inert until replaced, cleared or made eligible by new evidence.
 - `mining_priority_mode` defaults to `manual` and preserves the saved game order.
   `short_events` promotes active selected-game reward windows of at most 24 hours total;
   `ending_soonest` ranks active selected-game reward deadlines regardless of duration.
-  Use campaign/drop date intersections, earliest deadline then saved game order, and
-  preserve equal-priority watching. Required earnable prerequisites inherit target deadlines
-  (bounded by their own expiry); impossible, ignored or filtered target branches cannot
-  boost unrelated rewards. Confirmed completion ends a boost without inventing a claim;
-  estimates do not. These modes do not predict completion feasibility, reorder saved games,
+  Both use campaign/drop date intersections and saved game order for ties.
+  `smart` ranks active selected games by least spare time. Work backwards from each
+  deadline, subtracting remaining watch minutes at each step using confirmed progress
+  only. Budget full time for unknown counters. Cap each step by its own expiry, let
+  parallel paths overlap and break ties by saved order. Keep actual deadlines in the UI.
+  Preserve the watch interval across Smart priority switches. Refresh potentially truncated
+  discovery on rank changes or direct claims. Recheck channels when progress makes a
+  skipped game eligible or a claim unlocks a dependent. Preserve equal-priority watching. Required earnable
+  prerequisites inherit target deadlines bounded by their own expiry. Impossible, ignored
+  or filtered target branches cannot boost unrelated rewards. Only confirmed completion
+  ends a boost without a claim. These modes do not guarantee completion, reorder saved games,
   preempt manual channels or promote optional other-game rewards above selected games.
   Share ranking across discovery before channel truncation, selection, fallback display and
   Up next; retain its grouping and upcoming visibility without preempting before opening.
@@ -308,9 +327,10 @@ embed it and run without a build tool/runtime companion. Production builds never
   account record contradicts it.
 - Special Events (`509663`) and IRL (`509672`) cross categories only with a nonempty enabled
   actual ACL. Automatic drops need matching category and drops-enabled status; all need live
-  channels, selected games or opted-in reward types, and eligible rewards. Offline/ineligible streams yield even at tied
-  fallback priority. Preserve nullable viewer counts and the watching row during rebuilds.
-- Channels publishes currently eligible selected-game or automatic-reward streams plus the explicitly selected
+  channels and eligible rewards from selected games, opted-in types or a reward target.
+  Offline/ineligible streams yield even at tied fallback priority. Preserve nullable viewer
+  counts and the watching row during rebuilds.
+- Channels publishes eligible automatic streams (including targeted rewards) plus the explicitly selected
   manual channel. Directory discovery requests and consumes at most 100 streams per eligible game;
   retain the overall 199-channel bound and existing PubSub limits. Rank automatic candidates before the channel limit using matching campaign
   priority, including actual-ACL special-category streams. Mine channel accepts a validated
@@ -610,7 +630,7 @@ embed it and run without a build tool/runtime companion. Production builds never
   hover backgrounds. Retain native
   selects for icon-only sorting, with explicit legible dark select/option colors on light OS themes.
   Mining > Edit uses the native icon-only Priority High selector beside Add Game for
-  Default (manual order), Short events first and Ending soonest. Its tooltip reports the
+  Default (manual order), Short events first, Ending soonest and Smart. Its tooltip reports the
   selected mode; accessible help explains that drag order is preserved for ties. Reuse
   autosave/conflict handling and disable the selector until reconnect hydration.
   Mining preferences has no inline priority or ignore-name hints. Native info popovers retain
@@ -888,6 +908,9 @@ embed it and run without a build tool/runtime companion. Production builds never
   top toolbar on desktop and beside the tabs on phones, wrapping above search when needed.
   Results fill the remaining height without a pagination
   footer. Preserve full-size pagination hit targets. Mine remains a game-wide action.
+  Show a star toggle in Available details for targetable rewards, with an accessible pressed
+  state and the usual autosave and reconnect handling. Mark the saved target in Up next.
+  Keep History read-only and completed rewards free of targeting controls.
   Eligibility, normalized game identity, saved ranks and priority reasons come from shared
   backend policy; prerequisite boosts identify their actual target rewards.
 - Activity is a bounded session buffer of typed events with category, severity, safe message

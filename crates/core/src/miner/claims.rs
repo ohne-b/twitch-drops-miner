@@ -67,17 +67,28 @@ impl Mining {
         use crate::app::activity::{ActivityEvent, Category, Severity};
 
         self.recover_claims(&HashMap::new()).await?;
+        let truncated = self.discovery_may_be_truncated();
         for campaign in &mut self.campaigns {
             let Some(index) = campaign.drops.iter().position(|drop| drop.id == id) else {
                 continue;
             };
-            let drop = &mut campaign.drops[index];
             if self
                 .unclaimed_inventory
                 .get(&id)
                 .is_none_or(|at| *at <= attempted_at)
             {
-                drop.mark_claimed(attempted_at);
+                campaign.drops[index].mark_claimed(attempted_at);
+            }
+            let drop = &campaign.drops[index];
+            // A claim can arrive before final progress or unlock a new branch.
+            if drop.claimed
+                && (truncated
+                    || campaign
+                        .drops
+                        .iter()
+                        .any(|d| !d.claimed && d.prerequisites.contains(&id)))
+            {
+                self.channels_dirty = true;
             }
             if announce {
                 let mut event = ActivityEvent::new(
@@ -89,8 +100,7 @@ impl Mining {
                 event.drop_id = Some(drop.id.clone());
                 event.campaign_id = Some(campaign.id.clone());
                 self.app.record_activity(event).await;
-                self.app
-                    .notify_claimed(self.client.user_id, campaign, &campaign.drops[index]);
+                self.app.notify_claimed(self.client.user_id, campaign, drop);
             }
             break;
         }

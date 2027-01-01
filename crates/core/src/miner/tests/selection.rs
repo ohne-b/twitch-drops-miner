@@ -1,8 +1,221 @@
 use super::*;
 
+fn add_other_game(miner: &mut Mining) {
+    let mut campaign = miner.campaigns[0].clone();
+    campaign.id = "extra".into();
+    campaign.drops[0].id = "drop-extra".into();
+    campaign.game.id = 2;
+    campaign.game.name = "Other".into();
+    let mut stream = miner.channels[0].clone();
+    stream.identity.id = 20;
+    stream.game = Some(campaign.game.clone());
+    miner.campaigns.push(campaign);
+    miner.channels.push(stream);
+}
+
+#[tokio::test]
+async fn smart_priority_switches_preserve_the_beacon_interval() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    add_other_game(&mut miner);
+    let settings = Settings::default()
+        .patched(&json!({
+            "games_to_watch":["Rust","Other"], "mining_priority_mode":"smart"
+        }))
+        .unwrap();
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(10));
+    let due = Instant::now() + WATCH_INTERVAL;
+    miner.next_watch = due;
+    for (drop, next) in [("drop-one", 20), ("drop-extra", 10)] {
+        assert!(miner.confirm(drop, 13, &settings));
+        miner.reselect(&settings).await;
+        assert_eq!(miner.watching, Some(next));
+        assert_eq!(miner.next_watch, due);
+    }
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn reward_target_switches_games_without_overriding_manual_or_adding_the_game() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let original = select(&mut miner).await;
+    add_other_game(&mut miner);
+    let settings = original
+        .patched(&json!({"reward_target":{"campaign_id":"extra","drop_id":"drop-extra"}}))
+        .unwrap();
+    miner.manual = Some(ManualSelection::new(10, None));
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(10));
+    miner.manual = None;
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(20));
+    miner.publish(&settings).await.unwrap();
+    {
+        let state = miner.app.snapshot.read().await;
+        assert_eq!(state.wanted_items[0].game_name, "Other");
+        assert_eq!(state.current_drop.as_ref().unwrap().drop_id, "drop-extra");
+    }
+    miner.reselect(&original).await;
+    assert_eq!(miner.watching, Some(10));
+    miner.reselect(&settings).await;
+    assert!(miner.confirm("drop-extra", 60, &settings));
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(10));
+    assert!(!miner.campaigns[1].drops[0].claimed);
+    assert_eq!(settings.games_to_watch, ["Rust"]);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn reward_target_rediscovers_a_game_when_confirmation_clears_the_estimate_ceiling() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let settings = select(&mut miner)
+        .await
+        .patched(&json!({"reward_target":{"campaign_id":"extra","drop_id":"drop-extra"}}))
+        .unwrap();
+    add_other_game(&mut miner);
+    miner.channels.pop();
+    for minutes in [12, 13] {
+        miner.campaigns[1].drops[0].estimated_minutes = MAX_ESTIMATED_MINUTES;
+        assert!(!miner.campaigns[1].can_mine(&settings, Utc::now()));
+        assert!(miner.confirm("drop-extra", minutes, &settings));
+        assert!(miner.campaigns[1].can_mine(&settings, Utc::now()));
+        assert!(miner.channels_dirty);
+        miner.channels_dirty = false;
+        assert!(miner.confirm("drop-extra", minutes, &settings));
+        assert!(!miner.channels_dirty);
+    }
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn reward_target_rediscovers_a_skipped_game_when_confirmed_progress_makes_it_fit() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let original = select(&mut miner).await;
+    add_other_game(&mut miner);
+    miner.channels.pop();
+    miner.campaigns[1].drops[0].ends_at = Utc::now() + chrono::Duration::minutes(40);
+    let settings = original
+        .patched(&json!({
+            "skip_insufficient_time":true,
+            "reward_target":{"campaign_id":"extra","drop_id":"drop-extra"}
+        }))
+        .unwrap();
+    assert!(!miner.campaigns[1].can_mine(&settings, Utc::now()));
+    assert!(miner.confirm("drop-extra", 30, &settings));
+    assert!(miner.campaigns[1].can_mine(&settings, Utc::now()));
+    assert!(miner.channels_dirty);
+    miner.channels_dirty = false;
+    assert!(miner.confirm("drop-extra", 30, &settings));
+    assert!(!miner.channels_dirty);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn reward_target_rediscovers_a_selected_campaign_when_only_its_star_was_skipped() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    add_other_game(&mut miner);
+    miner.channels.pop();
+    miner.channels.resize(
+        crate::twitch::channels::MAX_CHANNELS,
+        miner.channels[0].clone(),
+    );
+    let mut star = miner.campaigns[1].drops[0].clone();
+    star.id = "star".into();
+    star.ends_at = Utc::now() + chrono::Duration::minutes(40);
+    miner.campaigns[1].drops.push(star);
+    let settings = Settings::default()
+        .patched(&json!({
+            "games_to_watch":["Rust","Other"], "skip_insufficient_time":true,
+            "reward_target":{"campaign_id":"extra","drop_id":"star"}
+        }))
+        .unwrap();
+    assert!(miner.campaigns[1].can_mine(&settings, Utc::now()));
+    assert!(miner.confirm("star", 13, &settings));
+    assert!(!miner.channels_dirty);
+    assert!(miner.confirm("star", 30, &settings));
+    assert!(miner.channels_dirty);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn reward_target_rediscovers_the_saved_queue_after_a_direct_claim() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let original = select(&mut miner).await;
+    add_other_game(&mut miner);
+    let settings = original
+        .patched(&json!({"reward_target":{"campaign_id":"extra","drop_id":"drop-extra"}}))
+        .unwrap();
+    miner.channels = vec![miner.channels[1].clone(); crate::twitch::channels::MAX_CHANNELS];
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(20));
+    miner
+        .complete_claim("drop-extra".into(), Utc::now(), false, Instant::now())
+        .await
+        .unwrap();
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, None);
+    assert!(miner.channels_dirty);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn reward_target_rediscovers_streams_when_a_claim_unlocks_the_only_reward() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let settings = Settings::default()
+        .patched(&json!({"reward_target":{"campaign_id":"one","drop_id":"goal"}}))
+        .unwrap();
+    let mut goal = miner.campaigns[0].drops[0].clone();
+    goal.id = "goal".into();
+    goal.prerequisites.push("drop-one".into());
+    miner.campaigns[0].drops.push(goal);
+    miner.campaigns[0].drops[0].confirm(60, Utc::now());
+    assert!(!miner.campaigns[0].can_mine(&settings, Utc::now()));
+    miner
+        .complete_claim("drop-one".into(), Utc::now(), false, Instant::now())
+        .await
+        .unwrap();
+    assert!(miner.channels_dirty);
+    assert!(miner.campaigns[0].can_mine(&settings, Utc::now()));
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn smart_priority_refreshes_only_potentially_truncated_channels_on_confirmed_movement() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let settings = select(&mut miner)
+        .await
+        .patched(&json!({"mining_priority_mode":"smart"}))
+        .unwrap();
+    assert!(miner.confirm("drop-one", 13, &settings));
+    assert!(!miner.channels_dirty);
+    miner.busy.insert(JobKind::Channels);
+    assert!(miner.confirm("drop-one", 14, &settings));
+    assert!(miner.channels_dirty);
+    miner.channels_dirty = false;
+    assert!(miner.confirm("drop-one", 14, &settings));
+    assert!(!miner.channels_dirty);
+    miner.busy.clear();
+    miner.channels.resize(
+        crate::twitch::channels::MAX_CHANNELS,
+        miner.channels[0].clone(),
+    );
+    assert!(miner.confirm("drop-one", 15, &settings));
+    assert!(miner.channels_dirty);
+    pool.close().await;
+}
+
 #[tokio::test]
 async fn mining_priority_switches_preserve_reports_claim_reconciliation_and_manual_timers() {
-    for mode in ["short_events", "ending_soonest"] {
+    for mode in ["short_events", "ending_soonest", "smart"] {
         let server = MockServer::start().await;
         let (dir, mut miner, intent, mut pool) = miner(&server).await;
         let now = Utc::now();

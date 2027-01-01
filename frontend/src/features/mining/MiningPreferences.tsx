@@ -214,11 +214,13 @@ export default function MiningPreferences() {
                         )
                       }
                     >
-                      {(['manual', 'short_events', 'ending_soonest'] as const).map((mode) => (
-                        <option key={mode} value={mode}>
-                          {t(`priority_${mode}`)}
-                        </option>
-                      ))}
+                      {(['manual', 'short_events', 'ending_soonest', 'smart'] as const).map(
+                        (mode) => (
+                          <option key={mode} value={mode}>
+                            {t(`priority_${mode}`)}
+                          </option>
+                        ),
+                      )}
                     </select>
                   </div>
                   <HelpButton

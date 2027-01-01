@@ -26,6 +26,7 @@ export interface Drop {
   can_claim: boolean;
   is_ignored: boolean;
   is_mineable: boolean;
+  can_target?: boolean;
   is_skipped: boolean;
   ignored_reason?: string | null;
   ignored_keyword?: string | null;
@@ -100,7 +101,8 @@ export interface Settings {
   show_progress_time: boolean;
   show_progress_countdown: boolean;
   progress_time_format: 'minutes' | 'hours_minutes';
-  mining_priority_mode: 'manual' | 'short_events' | 'ending_soonest';
+  mining_priority_mode: 'manual' | 'short_events' | 'ending_soonest' | 'smart';
+  reward_target: { campaign_id: string; drop_id: string } | null;
   auto_mine_badges: boolean;
   auto_mine_emotes: boolean;
   games_available: string[];
@@ -314,7 +316,14 @@ export type Eligibility =
   | 'awaiting_confirmation'
   | 'insufficient_time';
 export interface PriorityContext {
-  reason: 'saved_order' | 'short_event' | 'ending_soonest' | 'automatic_reward' | 'not_selected';
+  reason:
+    | 'saved_order'
+    | 'short_event'
+    | 'ending_soonest'
+    | 'smart'
+    | 'target'
+    | 'automatic_reward'
+    | 'not_selected';
   deadline: string | null;
   target_ids: string[];
 }

@@ -4,7 +4,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 
 use crate::{
-    config::{MiningPriorityMode, Settings},
+    config::{MiningPriorityMode, RewardTarget, Settings},
     dto::*,
     policy::{DropPolicy, WatchPriority},
 };
@@ -13,6 +13,8 @@ pub const MAX_ESTIMATED_MINUTES: u32 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MiningPriority {
+    Target,
+    LatestStart(DateTime<Utc>, usize),
     Deadline(DateTime<Utc>, usize),
     Selected(usize),
     Automatic(DateTime<Utc>),
@@ -229,6 +231,14 @@ impl Drop {
     pub fn remaining_minutes(&self) -> u32 {
         self.required_minutes.saturating_sub(self.current_minutes())
     }
+
+    // Ranking only. Unconfirmed minutes never reduce the watch budget.
+    pub(crate) fn latest_start(&self, end: DateTime<Utc>) -> DateTime<Utc> {
+        let minutes = self.required_minutes.saturating_sub(self.confirmed_minutes);
+        end.checked_sub_signed(Duration::minutes(i64::from(minutes)))
+            .unwrap_or(DateTime::<Utc>::MIN_UTC)
+    }
+
     pub fn progress(&self) -> f64 {
         if self.required_minutes == 0 {
             0.0
@@ -465,12 +475,61 @@ impl Campaign {
         DropPolicy::evaluate(&self.drops, &settings.drop_name_blacklist)
     }
 
+    fn reward_target<'a>(&self, settings: &'a Settings) -> Option<&'a str> {
+        settings
+            .reward_target
+            .as_ref()
+            .filter(|target| target.campaign_id == self.id)
+            .map(|target| target.drop_id.as_str())
+    }
+
+    fn can_target(
+        &self,
+        drop: &Drop,
+        settings: &Settings,
+        now: DateTime<Utc>,
+        policy: &DropPolicy,
+    ) -> bool {
+        !self.expired(now)
+            && !drop.claimed
+            && drop.confirmed_minutes < drop.required_minutes
+            && RewardTarget::valid_ids(&self.id, &drop.id)
+            && drop.benefits.iter().any(|benefit| benefit.wanted(settings))
+            && policy.reachable(drop)
+    }
+
+    pub(crate) fn has_pending_target(&self, settings: &Settings, now: DateTime<Utc>) -> bool {
+        self.reward_target(settings).is_some_and(|id| {
+            let policy = self.mining_policy(settings, now);
+            self.drops
+                .iter()
+                .any(|drop| drop.id == id && self.can_target(drop, settings, now, &policy))
+        })
+    }
+
     pub fn mining_policy(&self, settings: &Settings, now: DateTime<Utc>) -> DropPolicy {
+        self.mining_policy_until(settings, now, now + Duration::nanoseconds(1))
+    }
+
+    fn mining_policy_until(
+        &self,
+        settings: &Settings,
+        now: DateTime<Utc>,
+        before: DateTime<Utc>,
+    ) -> DropPolicy {
+        let target = self.reward_target(settings);
         DropPolicy::for_targets(
             &self.drops,
             &settings.drop_name_blacklist,
-            settings.skip_insufficient_time.then_some((self, now)),
-            |drop| now < drop.ends_at && self.wanted_drop(drop, settings),
+            Some((self, now)),
+            settings.skip_insufficient_time,
+            |drop, policy| {
+                now < drop.ends_at
+                    && (self.wanted_drop(drop, settings)
+                        || target == Some(drop.id.as_str())
+                            && drop.starts_at < before
+                            && self.can_target(drop, settings, now, policy))
+            },
         )
     }
 
@@ -483,27 +542,44 @@ impl Campaign {
         })
     }
 
-    fn priority_deadlines(
+    fn watch_priorities(
         &self,
         settings: &Settings,
         now: DateTime<Utc>,
         policy: &DropPolicy,
     ) -> HashMap<String, WatchPriority> {
-        if settings.mining_priority_mode == MiningPriorityMode::Manual
-            || !settings.selected(&self.game.name)
-            || !self.active(now)
+        let position = settings.game_priority(Some(&self.game.name));
+        let target = self.reward_target(settings);
+        if !self.active(now)
+            || target.is_none()
+                && (settings.mining_priority_mode == MiningPriorityMode::Manual
+                    || position == usize::MAX)
         {
             return HashMap::new();
         }
-        policy.watch_deadlines(&self.drops, now, |drop| {
+        policy.watch_priorities(&self.drops, |drop| {
             let start = self.starts_at.max(drop.starts_at);
             let end = self.ends_at.min(drop.ends_at);
-            (start <= now
-                && now < end
-                && self.wanted_drop(drop, settings)
-                && (settings.mining_priority_mode == MiningPriorityMode::EndingSoonest
-                    || end - start <= Duration::hours(24)))
-            .then_some(end)
+            if start > now || now >= end {
+                return None;
+            }
+            if target == Some(drop.id.as_str()) && self.can_target(drop, settings, now, policy) {
+                return Some((MiningPriority::Target, end));
+            }
+            if position == usize::MAX || !self.wanted_drop(drop, settings) {
+                return None;
+            }
+            let rank = match settings.mining_priority_mode {
+                MiningPriorityMode::Smart => {
+                    MiningPriority::LatestStart(drop.latest_start(end), position)
+                }
+                MiningPriorityMode::EndingSoonest => MiningPriority::Deadline(end, position),
+                MiningPriorityMode::ShortEvents if end - start <= Duration::hours(24) => {
+                    MiningPriority::Deadline(end, position)
+                }
+                _ => return None,
+            };
+            Some((rank, end))
         })
     }
 
@@ -511,10 +587,10 @@ impl Campaign {
         &self,
         now: DateTime<Utc>,
         policy: &DropPolicy,
-        deadlines: &'a HashMap<String, WatchPriority>,
+        priorities: &'a HashMap<String, WatchPriority>,
     ) -> impl Iterator<Item = &'a WatchPriority> + Clone {
         self.drops.iter().filter_map(move |drop| {
-            let priority = deadlines.get(&drop.id)?;
+            let priority = priorities.get(&drop.id)?;
             self.drop_eligible(drop, policy, now, now + Duration::nanoseconds(1))
                 .then_some(priority)
         })
@@ -522,21 +598,24 @@ impl Campaign {
 
     pub fn mining_priority(&self, settings: &Settings, now: DateTime<Utc>) -> MiningPriority {
         let priority = settings.game_priority(Some(&self.game.name));
-        if priority == usize::MAX {
-            return MiningPriority::Automatic(self.ends_at);
-        }
-        if settings.mining_priority_mode != MiningPriorityMode::Manual {
+        if self.reward_target(settings).is_some()
+            || priority != usize::MAX && settings.mining_priority_mode != MiningPriorityMode::Manual
+        {
             let policy = self.mining_policy(settings, now);
-            let deadlines = self.priority_deadlines(settings, now, &policy);
-            if let Some(deadline) = self
-                .eligible_priorities(now, &policy, &deadlines)
-                .map(|p| p.deadline)
+            let priorities = self.watch_priorities(settings, now, &policy);
+            if let Some(rank) = self
+                .eligible_priorities(now, &policy, &priorities)
+                .map(|p| p.rank)
                 .min()
             {
-                return MiningPriority::Deadline(deadline, priority);
+                return rank;
             }
         }
-        MiningPriority::Selected(priority)
+        if priority == usize::MAX {
+            MiningPriority::Automatic(self.ends_at)
+        } else {
+            MiningPriority::Selected(priority)
+        }
     }
 
     pub fn prerequisites_met(&self, drop: &Drop) -> bool {
@@ -601,7 +680,7 @@ impl Campaign {
         now: DateTime<Utc>,
         before: DateTime<Utc>,
     ) -> bool {
-        let policy = self.mining_policy(settings, now);
+        let policy = self.mining_policy_until(settings, now, before);
         self.valid
             && now < self.ends_at
             && self.starts_at < before
@@ -647,16 +726,16 @@ impl Campaign {
 
     pub fn first_drop(&self, settings: &Settings, now: DateTime<Utc>) -> Option<&Drop> {
         let policy = self.mining_policy(settings, now);
-        let deadlines = self.priority_deadlines(settings, now, &policy);
+        let priorities = self.watch_priorities(settings, now, &policy);
         self.drops
             .iter()
             .filter(|d| self.drop_eligible(d, &policy, now, now + Duration::nanoseconds(1)))
             .min_by_key(|d| {
                 (
-                    deadlines
+                    priorities
                         .get(&d.id)
-                        .map(|priority| priority.deadline)
-                        .unwrap_or(DateTime::<Utc>::MAX_UTC),
+                        .map(|priority| priority.rank)
+                        .unwrap_or(MiningPriority::Unavailable),
                     d.remaining_minutes(),
                 )
             })
@@ -719,13 +798,14 @@ impl Campaign {
 
     pub fn priority_context(&self, settings: &Settings, now: DateTime<Utc>) -> PriorityContext {
         if settings.mining_priority_mode == MiningPriorityMode::Manual
+            && self.reward_target(settings).is_none()
             && settings.selected(&self.game.name)
         {
             return PriorityContext::default();
         }
         let policy = self.mining_policy(settings, now);
-        let deadlines = self.priority_deadlines(settings, now, &policy);
-        self.priority_context_for(settings, now, &policy, &deadlines)
+        let priorities = self.watch_priorities(settings, now, &policy);
+        self.priority_context_for(settings, now, &policy, &priorities)
     }
 
     fn priority_context_for(
@@ -733,38 +813,42 @@ impl Campaign {
         settings: &Settings,
         now: DateTime<Utc>,
         policy: &DropPolicy,
-        deadlines: &HashMap<String, WatchPriority>,
+        priorities: &HashMap<String, WatchPriority>,
     ) -> PriorityContext {
-        if !settings.selected(&self.game.name) {
+        let eligible = self.eligible_priorities(now, policy, priorities);
+        let Some(best) = eligible.clone().min_by_key(|p| (p.rank, p.deadline)) else {
             return PriorityContext {
-                reason: if policy.mineable.is_empty() {
+                reason: if settings.selected(&self.game.name) {
+                    PriorityReason::SavedOrder
+                } else if policy.mineable.is_empty() {
                     PriorityReason::NotSelected
+                } else if self
+                    .reward_target(settings)
+                    .is_some_and(|id| policy.mineable.contains(id))
+                {
+                    PriorityReason::Target
                 } else {
                     PriorityReason::AutomaticReward
                 },
                 ..Default::default()
             };
-        }
-        if deadlines.is_empty() {
-            return PriorityContext::default();
-        }
-        let eligible = self.eligible_priorities(now, policy, deadlines);
-        let Some(deadline) = eligible.clone().map(|p| p.deadline).min() else {
-            return PriorityContext::default();
         };
         let mut target_ids: Vec<_> = eligible
-            .filter(|p| p.deadline == deadline)
+            .filter(|p| p.rank == best.rank)
             .flat_map(|p| p.targets.iter().cloned())
             .collect();
         target_ids.sort();
         target_ids.dedup();
         PriorityContext {
-            reason: if settings.mining_priority_mode == MiningPriorityMode::ShortEvents {
-                PriorityReason::ShortEvent
-            } else {
-                PriorityReason::EndingSoonest
+            reason: match best.rank {
+                MiningPriority::Target => PriorityReason::Target,
+                MiningPriority::LatestStart(..) => PriorityReason::Smart,
+                _ if settings.mining_priority_mode == MiningPriorityMode::ShortEvents => {
+                    PriorityReason::ShortEvent
+                }
+                _ => PriorityReason::EndingSoonest,
             },
-            deadline: Some(deadline),
+            deadline: Some(best.deadline),
             target_ids,
         }
     }
@@ -772,7 +856,7 @@ impl Campaign {
     pub fn view(&self, settings: &Settings, now: DateTime<Utc>) -> CampaignView {
         let policy = self.policy(settings);
         let mining_policy = self.mining_policy(settings, now);
-        let deadlines = self.priority_deadlines(settings, now, &mining_policy);
+        let priorities = self.watch_priorities(settings, now, &mining_policy);
         let drops: Vec<_> = self
             .drops
             .iter()
@@ -786,7 +870,7 @@ impl Campaign {
                     prerequisites: drop.prerequisites.clone(),
                     effective_starts_at: Some(self.starts_at.max(drop.starts_at)),
                     effective_ends_at: Some(self.ends_at.min(drop.ends_at)),
-                    priority_deadline: deadlines.get(&drop.id).map(|priority| priority.deadline),
+                    priority_deadline: priorities.get(&drop.id).map(|priority| priority.deadline),
                     id: drop.id.clone(),
                     name: drop.name.clone(),
                     current_minutes: drop.current_minutes(),
@@ -798,6 +882,7 @@ impl Campaign {
                     can_claim: drop.can_claim(self.ends_at, now),
                     is_ignored: reason.is_some(),
                     is_mineable: mineable,
+                    can_target: mineable && self.can_target(drop, settings, now, &mining_policy),
                     is_skipped: !drop.claimed && reason.is_none() && !mineable,
                     ignored_reason: reason.map(|r| r.kind().to_owned()),
                     ignored_keyword: reason.and_then(|r| r.keyword()).map(str::to_owned),
@@ -824,7 +909,7 @@ impl Campaign {
                 .iter()
                 .position(|game| crate::config::fold(game) == crate::config::fold(&self.game.name))
                 .map(|rank| rank + 1),
-            priority: self.priority_context_for(settings, now, &mining_policy, &deadlines),
+            priority: self.priority_context_for(settings, now, &mining_policy, &priorities),
             allowed_channels: self
                 .allowed_channels
                 .iter()
@@ -894,14 +979,26 @@ pub fn wanted_items(
     now: DateTime<Utc>,
 ) -> Vec<WantedGame> {
     let mut result: Vec<WantedGame> = vec![];
+    let before = now + Duration::hours(1);
     let mut campaigns: Vec<_> = campaigns
         .iter()
-        .filter(|c| c.can_earn_within(settings, now, now + Duration::hours(1)))
+        .filter_map(|c| {
+            if c.can_earn_within(settings, now, before) {
+                Some((c.mining_priority(settings, now), c))
+            } else if c.starts_at < before && c.has_pending_target(settings, now) {
+                // Keep the star visible while waiting for claim evidence, even
+                // when this campaign has no streams to discover or watch.
+                Some((MiningPriority::Unavailable, c))
+            } else {
+                None
+            }
+        })
         .collect();
-    campaigns.sort_by_cached_key(|c| c.mining_priority(settings, now));
-    for campaign in campaigns {
-        let policy = campaign.mining_policy(settings, now);
-        let deadlines = campaign.priority_deadlines(settings, now, &policy);
+    campaigns.sort_by_cached_key(|(rank, c)| (!c.can_mine(settings, now), *rank));
+    for (best, campaign) in campaigns {
+        let policy = campaign.mining_policy_until(settings, now, before);
+        let priorities = campaign.watch_priorities(settings, now, &policy);
+        let target = campaign.reward_target(settings);
         let mut ordered: Vec<_> = campaign
             .drops
             .iter()
@@ -910,14 +1007,22 @@ pub fn wanted_items(
                     && d.confirmed_minutes < d.required_minutes
                     && now < d.ends_at
                     && policy.mineable.contains(&d.id)
+                    && (best != MiningPriority::Unavailable
+                        || target == Some(d.id.as_str()) && d.starts_at < before)
             })
             .collect();
-        ordered.sort_by_key(|d| {
-            let deadline = deadlines.get(&d.id).map(|priority| priority.deadline);
+        ordered.sort_by_cached_key(|d| {
+            let Some(priority) = priorities.get(&d.id) else {
+                return (MiningPriority::Unavailable, false);
+            };
+            // A rank above the best currently earnable one belongs to a
+            // blocked branch. Keep it visible behind the active fallback.
+            if priority.rank < best {
+                return (MiningPriority::Unavailable, true);
+            }
             (
-                deadline.unwrap_or(DateTime::<Utc>::MAX_UTC),
-                deadline.is_some()
-                    && !campaign.drop_eligible(d, &policy, now, now + Duration::nanoseconds(1)),
+                priority.rank,
+                !campaign.drop_eligible(d, &policy, now, now + Duration::nanoseconds(1)),
             )
         });
         let drops: Vec<_> = ordered
@@ -932,7 +1037,7 @@ pub fn wanted_items(
                     starts_at: Some(campaign.starts_at.max(d.starts_at)),
                     ends_at: Some(campaign.ends_at.min(d.ends_at)),
                     prerequisites: d.prerequisites.clone(),
-                    priority_deadline: deadlines.get(&d.id).map(|priority| priority.deadline),
+                    priority_deadline: priorities.get(&d.id).map(|priority| priority.deadline),
                     name: d.name.clone(),
                     benefits: benefits.iter().map(|b| b.name.clone()).collect(),
                     image_url: benefits
@@ -947,7 +1052,7 @@ pub fn wanted_items(
             continue;
         }
         let entry = WantedCampaign {
-            priority: campaign.priority_context_for(settings, now, &policy, &deadlines),
+            priority: campaign.priority_context_for(settings, now, &policy, &priorities),
             id: campaign.id.clone(),
             name: campaign.name.clone(),
             url: campaign.url(),
@@ -1344,6 +1449,323 @@ mod tests {
         assert_eq!(view.drops[0].confirmed_at, None);
         assert_eq!(view.drops[0].confirmed_minutes, 0);
         assert!(!view.finished);
+    }
+
+    #[test]
+    fn reward_target_adds_only_its_branch_and_yields_to_confirmed_evidence() {
+        let settings = Settings::default()
+            .patched(&json!({
+                "reward_target":{"campaign_id":"c","drop_id":"goal"},
+                "mining_benefits":{"DIRECT_ENTITLEMENT":false}
+            }))
+            .unwrap();
+        let mut c = campaign(vec![
+            raw_drop("ordinary", &[]),
+            raw_drop("parent", &[]),
+            raw_drop("goal", &["parent"]),
+        ]);
+        c.drops[0].benefits[0].kind = "BADGE".into();
+        c.drops[2].benefits[0].kind = "BADGE".into();
+        let view = c.view(&settings, now());
+        assert!(!view.selected);
+        assert!(view.drops[2].can_target && !view.drops[1].can_target);
+        assert_eq!(view.priority.reason, PriorityReason::Target);
+        assert_eq!(view.priority.target_ids, ["goal"]);
+        assert_eq!(c.mining_priority(&settings, now()), MiningPriority::Target);
+        let queue = wanted_items(std::slice::from_ref(&c), &settings, now());
+        assert_eq!(queue[0].saved_rank, None);
+        let drops = &queue[0].campaigns[0].drops;
+        assert_eq!(
+            drops.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+            ["parent", "goal"]
+        );
+        assert_eq!(c.first_drop(&settings, now()).unwrap().id, "parent");
+        c.drops[1].confirm(60, now());
+        assert!(!c.can_mine(&settings, now()));
+        assert!(c.needs_claim_refresh(now()));
+        c.drops[1].mark_claimed(now());
+        c.drops[2].confirm(59, now());
+        c.drops[2].estimated_minutes = 1;
+        assert_eq!(c.first_drop(&settings, now()).unwrap().id, "goal");
+        c.drops[2].confirm(60, now());
+        assert!(!c.has_pending_target(&settings, now()));
+        assert!(!c.can_mine(&settings, now()));
+        assert!(!c.view(&settings, now()).drops[2].can_target);
+        assert!(!c.drops[2].claimed);
+        assert!(settings.games_to_watch.is_empty());
+    }
+
+    #[test]
+    fn reward_target_waits_for_a_claim_without_reopening_earlier_steps() {
+        let c = campaign(vec![
+            raw_drop("first", &[]),
+            timed_drop("earned", &["first"], 60),
+            raw_drop("goal", &["earned"]),
+        ]);
+        let settings = Settings::default()
+            .patched(&json!({"reward_target":{"campaign_id":"c","drop_id":"goal"}}))
+            .unwrap();
+        assert!(!c.can_mine(&settings, now()));
+        assert!(c.needs_claim_refresh(now()));
+        assert_eq!(
+            c.view(&settings, now()).priority.reason,
+            PriorityReason::Target
+        );
+    }
+
+    #[test]
+    fn reward_target_waiting_for_a_claim_keeps_the_ready_fallback_first() {
+        let mut c = campaign(vec![
+            timed_drop("earned", &[], 60),
+            raw_drop("goal", &["earned"]),
+            raw_drop("ready", &[]),
+        ]);
+        for mode in ["manual", "smart"] {
+            let settings = selected()
+                .patched(&json!({
+                    "mining_priority_mode": mode, "auto_claim_drops":false,
+                    "reward_target":{"campaign_id":"c","drop_id":"goal"}
+                }))
+                .unwrap();
+            let queue = wanted_items(std::slice::from_ref(&c), &settings, now());
+            let drops = &queue[0].campaigns[0].drops;
+            assert_eq!(c.first_drop(&settings, now()).unwrap().id, "ready");
+            assert_eq!(drops[0].id, "ready");
+            assert_eq!(drops[1].id, "goal");
+            c.drops[0].claimed = true;
+            let queue = wanted_items(std::slice::from_ref(&c), &settings, now());
+            assert_eq!(queue[0].campaigns[0].drops[0].id, "goal");
+            c.drops[0].claimed = false;
+        }
+    }
+
+    #[test]
+    fn reward_target_stays_visible_behind_other_games_while_waiting_for_a_claim() {
+        let settings = selected()
+            .patched(&json!({
+                "auto_claim_drops":false,
+                "reward_target":{"campaign_id":"other","drop_id":"goal"}
+            }))
+            .unwrap();
+        let mut other = campaign(vec![
+            timed_drop("earned", &[], 60),
+            raw_drop("goal", &["earned"]),
+        ]);
+        other.id = "other".into();
+        other.game.id = 2;
+        other.game.name = "Other".into();
+        assert!(!other.can_earn_within(&settings, now(), now() + Duration::hours(1)));
+        let mut campaigns = [other, campaign(vec![raw_drop("ready", &[])])];
+        let queue = wanted_items(&campaigns, &settings, now());
+        assert_eq!(queue[0].game_name, "Rust");
+        let blocked = &queue[1].campaigns[0].drops;
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].id, "goal");
+        assert_eq!(blocked[0].eligibility, Eligibility::Prerequisite);
+        assert!(!campaigns[0].can_mine(&settings, now()));
+
+        // An unrelated preview in a higher saved game must not displace
+        // the game we can actually watch.
+        let settings = settings
+            .patched(&json!({"games_to_watch":["Other","Rust"]}))
+            .unwrap();
+        let mut future = campaigns[0].drops[1].clone();
+        future.id = "future".into();
+        future.prerequisites.clear();
+        future.starts_at = now() + Duration::minutes(30);
+        campaigns[0].drops.push(future);
+        assert!(campaigns[0].can_earn_within(&settings, now(), now() + Duration::hours(1)));
+        assert!(!campaigns[0].can_mine(&settings, now()));
+        let queue = wanted_items(&campaigns, &settings, now());
+        assert_eq!(queue[0].game_name, "Rust");
+        assert_eq!(queue[1].campaigns[0].drops.len(), 2);
+        assert_eq!(queue[1].saved_rank, Some(1));
+        campaigns[0].drops[0].mark_claimed(now());
+        assert_eq!(
+            wanted_items(&campaigns, &settings, now())[0].game_name,
+            "Other"
+        );
+    }
+
+    #[test]
+    fn reward_target_previews_unselected_games_without_starting_early() {
+        let settings = Settings::default()
+            .patched(&json!({"reward_target":{"campaign_id":"c","drop_id":"goal"}}))
+            .unwrap();
+        let mut c = campaign(vec![raw_drop("goal", &[])]);
+        c.drops[0].starts_at = now() + Duration::hours(1);
+        assert!(wanted_items(std::slice::from_ref(&c), &settings, now()).is_empty());
+        c.drops[0].starts_at = now() + Duration::minutes(30);
+        let queue = wanted_items(std::slice::from_ref(&c), &settings, now());
+        let entry = &queue[0].campaigns[0];
+        assert_eq!(entry.priority.reason, PriorityReason::Target);
+        assert_eq!(entry.drops[0].eligibility, Eligibility::Upcoming);
+        assert_ne!(c.mining_priority(&settings, now()), MiningPriority::Target);
+        assert!(!c.can_mine(&settings, now()));
+        assert!(c.can_mine(&settings, c.drops[0].starts_at));
+    }
+
+    #[test]
+    fn reward_target_is_only_offered_for_ids_that_can_be_saved() {
+        let settings = Settings::default();
+        let mut c = campaign(vec![raw_drop("goal", &[])]);
+        assert!(c.view(&settings, now()).drops[0].can_target);
+        c.id = "c".repeat(1025);
+        assert!(!c.view(&settings, now()).drops[0].can_target);
+        c.id = "c".into();
+        c.drops[0].id = "invalid\nid".into();
+        assert!(!c.view(&settings, now()).drops[0].can_target);
+    }
+
+    #[test]
+    fn reward_target_checks_the_watch_budget_before_replacing_another_star() {
+        let settings = Settings::default()
+            .patched(&json!({
+                "skip_insufficient_time":true,
+                "reward_target":{"campaign_id":"other","drop_id":"current"}
+            }))
+            .unwrap();
+        let mut c = campaign(vec![
+            timed_drop("parent", &[], 0),
+            timed_drop("goal", &["parent"], 0),
+        ]);
+        c.ends_at = now() + Duration::minutes(119);
+        let view = c.view(&settings, now());
+        assert!(view.drops[0].can_target);
+        assert!(!view.drops[1].can_target);
+        assert_eq!(view.drops[1].eligibility, Eligibility::InsufficientTime);
+        assert!(
+            !c.mining_policy(&settings, now() + Duration::minutes(4))
+                .needs_time_refresh
+        );
+        c.ends_at += Duration::minutes(1);
+        assert!(c.view(&settings, now()).drops[1].can_target);
+    }
+
+    #[test]
+    fn reward_target_respects_identity_windows_ignores_and_insufficient_time() {
+        let settings = Settings::default()
+            .patched(&json!({
+                "reward_target":{"campaign_id":"c","drop_id":"goal"}
+            }))
+            .unwrap();
+        let mut c = campaign(vec![
+            timed_drop("parent", &[], 0),
+            timed_drop("goal", &["parent"], 0),
+        ]);
+        c.drops[1].starts_at = now() + Duration::minutes(1);
+        assert!(!c.can_mine(&settings, now()));
+        assert!(c.view(&settings, now()).drops[1].can_target);
+        c.drops[1].starts_at = now();
+        c.drops[1].ends_at = now() + Duration::minutes(119);
+        assert!(c.can_mine(&settings, now()));
+        for patch in [
+            json!({"reward_target":null}),
+            json!({"reward_target":{"campaign_id":"other","drop_id":"goal"}}),
+            json!({"mining_benefits":{"DIRECT_ENTITLEMENT":false}}),
+            json!({"drop_name_blacklist":["parent"]}),
+            json!({"drop_name_blacklist":["goal"]}),
+            json!({"skip_insufficient_time":true}),
+        ] {
+            let settings = settings.patched(&patch).unwrap();
+            assert!(!c.can_mine(&settings, now()), "{patch}");
+            assert!(wanted_items(std::slice::from_ref(&c), &settings, now()).is_empty());
+        }
+        let mut expired = raw_drop("expired", &[]);
+        expired["endAt"] = json!(now());
+        c.drops
+            .push(Drop::parse(&expired, &HashMap::new(), now()).unwrap());
+        c.drops[1].prerequisites.push("expired".into());
+        assert!(!c.view(&settings, now()).drops[1].can_target);
+        assert!(!c.can_mine(&settings, now()));
+    }
+
+    #[test]
+    fn reward_target_precedes_smart_and_releases_the_normal_queue_on_completion() {
+        let mut c = campaign(vec![raw_drop("urgent", &[]), raw_drop("choice", &[])]);
+        c.drops[0].ends_at = now() + Duration::hours(1);
+        let settings = selected()
+            .patched(&json!({"mining_priority_mode":"smart",
+            "reward_target":{"campaign_id":"c","drop_id":"choice"}}))
+            .unwrap();
+        assert_eq!(c.first_drop(&settings, now()).unwrap().id, "choice");
+        c.drops[1].confirm(60, now());
+        assert_eq!(
+            c.priority_context(&settings, now()).reason,
+            PriorityReason::Smart
+        );
+        assert_eq!(c.first_drop(&settings, now()).unwrap().id, "urgent");
+    }
+
+    #[test]
+    fn smart_priority_uses_spare_time_without_changing_deadlines_or_saved_order() {
+        let settings = selected()
+            .patched(&json!({"games_to_watch":["Rust","Other"],"mining_priority_mode":"smart"}))
+            .unwrap();
+        let mut first = campaign(vec![timed_drop("small", &[], 30)]);
+        first.ends_at = now() + Duration::hours(3);
+        let mut other = campaign(vec![raw_drop("large", &[])]);
+        other.id = "other".into();
+        other.game.id = 2;
+        other.game.name = "Other".into();
+        other.drops[0].required_minutes = 240;
+        other.drops[0].ends_at = now() + Duration::hours(5);
+        let queue = wanted_items(&[first.clone(), other.clone()], &settings, now());
+        assert_eq!(queue[0].game_name, "Other");
+        assert_eq!(queue[0].saved_rank, Some(2));
+        let context = &queue[0].campaigns[0].priority;
+        assert_eq!(context.reason, PriorityReason::Smart);
+        assert_eq!(context.deadline, Some(other.drops[0].ends_at));
+        assert_eq!(context.target_ids, ["large"]);
+        let rank = |campaign: &Campaign| campaign.mining_priority(&settings, now());
+        assert_eq!(
+            rank(&first),
+            MiningPriority::LatestStart(now() + Duration::minutes(150), 0)
+        );
+        other.drops[0].confirm(89, now());
+        other.drops[0].estimated_minutes = 2;
+        assert!(rank(&other) < rank(&first));
+        other.drops[0].confirm(90, now());
+        assert!(rank(&first) < rank(&other));
+        assert_eq!(settings.games_to_watch, ["Rust", "Other"]);
+    }
+
+    #[test]
+    fn smart_priority_propagates_through_parallel_branches_and_respects_earlier_expiry() {
+        let settings = selected()
+            .patched(&json!({"mining_priority_mode":"smart"}))
+            .unwrap();
+        let mut c = campaign(vec![
+            raw_drop("goal", &["left", "right"]),
+            timed_drop("left", &["root"], 10),
+            timed_drop("right", &["root"], 40),
+            timed_drop("root", &[], 30),
+        ]);
+        c.drops[0].ends_at = now() + Duration::hours(4);
+        let rank = |c: &Campaign| c.mining_priority(&settings, now());
+        // 240 minutes minus 60 for the goal, max(50, 20) and 30 for the root.
+        assert_eq!(
+            rank(&c),
+            MiningPriority::LatestStart(now() + Duration::minutes(100), 0)
+        );
+        assert_eq!(c.first_drop(&settings, now()).unwrap().id, "root");
+        assert_eq!(c.priority_context(&settings, now()).target_ids, ["goal"]);
+        c.drops[2].ends_at = now() + Duration::minutes(90);
+        assert_eq!(
+            rank(&c),
+            MiningPriority::LatestStart(now() + Duration::minutes(40), 0)
+        );
+        c.drops[2].mark_claimed(now());
+        assert_eq!(
+            rank(&c),
+            MiningPriority::LatestStart(now() + Duration::minutes(100), 0)
+        );
+        c.drops[0].required_minutes = u32::MAX;
+        c.drops[0].ends_at = DateTime::<Utc>::MIN_UTC + Duration::hours(2);
+        assert_eq!(
+            c.drops[0].latest_start(c.drops[0].ends_at),
+            DateTime::<Utc>::MIN_UTC
+        );
     }
 
     #[test]

@@ -2,6 +2,12 @@ use super::*;
 use crate::twitch::channels::MAX_CHANNELS;
 
 impl Mining {
+    // A full directory may have dropped the new leader. In-flight discovery
+    // still ranks streams using the campaign snapshot from before the change.
+    pub(super) fn discovery_may_be_truncated(&self) -> bool {
+        self.channels.len() >= MAX_CHANNELS || self.busy.contains(&JobKind::Channels)
+    }
+
     pub(super) fn subscribe_channels(&self, pool: &PubSub) {
         let ids: Vec<_> = self
             .channels
