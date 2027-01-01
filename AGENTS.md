@@ -240,12 +240,15 @@ embed it and run without a build tool/runtime companion. Production builds never
   in list order, regardless of inventory, game or Drops support. Switch as soon as a higher
   priority goes live, subject to normal failed-stream cooldowns. Wait if none are live.
   Entering Watchtime ends pending and active manual selections. Returning to Drops restores
-  game-based discovery. Fence old channel work across switches, edits and network renewals.
+  game-based discovery. Cancel obsolete channel reads and progress polls on mode or
+  Watchtime list changes. Discard late results, preserving accepted claims.
 - Save only bounded, unique Twitch IDs, logins and display names from search, up to the
   existing 199-channel limit. Check IDs on live resolution so a reassigned login cannot
   redirect a watch. Subscribe to saved channels including offline ones. Resolve StreamInfo
-  in batches of 20 with a 30-second timeout, independently of campaign discovery. Retry
-  missing results without stalling other watches. Reuse playback, beacons and pause.
+  in batches of 20 with a 30-second timeout. Recheck every five minutes even if inventory
+  fails. Keep live broadcasts through metadata changes. Process the oldest due checks
+  first, retry unresolved rows independently and propagate authentication failures.
+  Reuse playback, beacons and pause.
   Keep inventory, PubSub account evidence and enabled claims running. Watchtime never
   estimates or polls for Drop progress, displays a reward, connects to chat or promises
   that Twitch Recap or a chatbot will credit time.
