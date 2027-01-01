@@ -375,3 +375,33 @@ async fn slow_failed_batches_do_not_starve_lower_priorities() {
     assert_eq!(miner.watching, Some(41));
     pool.close().await;
 }
+
+#[tokio::test]
+async fn switching_modes_cancels_stalled_drops_reads_and_releases_the_watch_slot() {
+    let server = MockServer::start().await;
+    gql_mock(&server, live_stream).await;
+    let (_dir, mut miner, intent, mut pool) = miner(&server).await;
+    select(&mut miner).await;
+    for kind in [
+        JobKind::Manual,
+        JobKind::Update,
+        JobKind::Poll,
+        JobKind::Channels,
+    ] {
+        miner.spawn(kind, std::future::pending());
+    }
+    let settings = priorities();
+    save(&mut miner, &intent, &pool, &settings).await;
+    while !miner.jobs.is_empty() {
+        finish_job(&mut miner, &pool).await;
+    }
+    miner.schedule(&settings).await;
+    finish_job(&mut miner, &pool).await;
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(20));
+    miner.schedule(&settings).await;
+    assert!(miner.busy.contains(&JobKind::Watch));
+    miner.cancel_watch();
+    finish_job(&mut miner, &pool).await;
+    pool.close().await;
+}

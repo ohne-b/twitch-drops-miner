@@ -67,9 +67,9 @@ pub(super) enum Job {
 
 pub(super) struct CompletedJob {
     epoch: u64,
-    channel_revision: u64,
+    channel_reads: Option<CancellationToken>,
     kind: JobKind,
-    job: Job,
+    job: Option<Job>,
 }
 
 impl Job {
@@ -109,14 +109,22 @@ impl Mining {
         future: impl Future<Output = Job> + Send + 'static,
     ) {
         let epoch = self.epoch;
-        let channel_revision = self.channel_revision;
+        let channel_reads = matches!(
+            kind,
+            JobKind::Manual | JobKind::Channels | JobKind::Update | JobKind::Poll
+        )
+        .then(|| self.channel_reads.clone());
         self.busy.insert(kind);
         let abort = self.jobs.spawn(async move {
+            let job = match &channel_reads {
+                Some(cancel) => cancel.run_until_cancelled(future).await,
+                None => Some(future.await),
+            };
             CompletedJob {
                 epoch,
-                channel_revision,
+                channel_reads,
                 kind,
-                job: future.await,
+                job,
             }
         });
         if kind == JobKind::Watch {
@@ -145,19 +153,20 @@ impl Mining {
             JobKind::Playback => self.playback_cancel = None,
             _ => {}
         }
-        // Directory and stream responses belong to the channel set that requested
-        // them. Inventory, notifications and accepted claims span mode switches.
-        if completed.channel_revision != self.channel_revision
-            && matches!(
-                completed.kind,
-                JobKind::Manual | JobKind::Channels | JobKind::Update
-            )
+        // A cancelled read can already be in the completion queue. Release
+        // its slot above, but never let it overwrite the new mode or priorities.
+        let Some(job) = completed.job else {
+            return Ok(());
+        };
+        if completed
+            .channel_reads
+            .is_some_and(|cancel| cancel.is_cancelled())
         {
             return Ok(());
         }
         // A cache clear fences old reads, but never discards a durable claim receipt.
-        if completed.epoch == self.epoch || matches!(completed.job, Job::Claim { .. }) {
-            self.complete(completed.job, pool).await?;
+        if completed.epoch == self.epoch || matches!(job, Job::Claim { .. }) {
+            self.complete(job, pool).await?;
         }
         Ok(())
     }

@@ -49,7 +49,8 @@ impl Mining {
         } else if !switched {
             return;
         }
-        self.channel_revision = self.channel_revision.wrapping_add(1);
+        self.channel_reads.cancel();
+        self.channel_reads = CancellationToken::new();
         self.reconcile_subscriptions(pool);
         self.publish = true;
     }
