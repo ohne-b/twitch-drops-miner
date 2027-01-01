@@ -107,6 +107,7 @@ struct Generation {
 
 #[derive(Default)]
 struct Resume {
+    mode: MiningMode,
     manual: Option<ManualSelection>,
     channel: Option<Channel>,
     lookup: Option<(String, u64)>,
@@ -187,6 +188,7 @@ impl Mining {
                 }
             }
         }
+        self.mode = saved.mode;
         self.manual = saved.manual;
         self.seen = saved.seen.clone();
         self.lookup = saved.lookup.clone();
@@ -204,6 +206,7 @@ impl Mining {
     fn resume(&self) -> Resume {
         let manual = self.manual;
         Resume {
+            mode: self.mode,
             user_id: Some(self.client.user_id),
             disputed_campaigns: self
                 .campaigns
@@ -247,7 +250,7 @@ impl Mining {
             campaigns: vec![],
             channels: vec![],
             channels_loaded: false,
-            mode: MiningMode::Drops,
+            mode: MiningMode::default(),
             channel_reads: CancellationToken::new(),
             status: InventoryStatus::default(),
             watching: None,

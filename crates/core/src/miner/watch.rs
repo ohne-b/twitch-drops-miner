@@ -150,7 +150,7 @@ impl Mining {
                 if let Some(channel) = self.channels.iter_mut().find(|c| c.identity.id == id) {
                     // A title or category edit cannot invalidate a live Watchtime
                     // broadcast. A new stream still needs its own broadcast ID.
-                    if self.mode == MiningMode::Drops || matches!(event, Event::StreamUp(_)) {
+                    if self.mode != MiningMode::Watchtime || matches!(event, Event::StreamUp(_)) {
                         self.beacon_events.insert(id, Instant::now());
                         channel.broadcast_id = None;
                         channel.drops_enabled = false;

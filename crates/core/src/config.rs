@@ -78,6 +78,7 @@ impl Default for Filters {
 #[serde(rename_all = "snake_case")]
 pub enum MiningMode {
     #[default]
+    Hybrid,
     Drops,
     Watchtime,
 }
@@ -149,7 +150,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            mining_mode: MiningMode::Drops,
+            mining_mode: MiningMode::default(),
             mode_revision: 0,
             streamers_to_watch: vec![],
             games_to_watch: vec![],
@@ -186,6 +187,13 @@ pub struct InvalidSettings;
 impl Settings {
     pub fn watchtime(&self) -> bool {
         self.mining_mode == MiningMode::Watchtime
+    }
+
+    pub(crate) fn saved_streamers(&self) -> &[ChannelIdentity] {
+        match self.mining_mode {
+            MiningMode::Drops => &[],
+            MiningMode::Hybrid | MiningMode::Watchtime => &self.streamers_to_watch,
+        }
     }
 
     pub(crate) fn has_mining_selection(&self) -> bool {
@@ -327,9 +335,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn watchtime_defaults_to_drops_and_preserves_independent_saved_orders() {
+    fn hybrid_is_the_default_and_explicit_modes_keep_both_saved_orders() {
         let old = Settings::from_saved(json!({"games_to_watch":["Rust","Other"]})).unwrap();
-        assert_eq!(old.mining_mode, MiningMode::Drops);
+        assert_eq!(Settings::default().mining_mode, MiningMode::Hybrid);
+        assert_eq!(old.mining_mode, MiningMode::Hybrid);
         assert!(old.streamers_to_watch.is_empty());
         let next = old
             .patched(&json!({"mining_mode":"watchtime", "streamers_to_watch":[
@@ -344,6 +353,12 @@ mod tests {
         let back = saved.patched(&json!({"mining_mode":"drops"})).unwrap();
         assert_eq!(back.streamers_to_watch, saved.streamers_to_watch);
         assert_eq!(back.games_to_watch, old.games_to_watch);
+        let back = Settings::from_saved(serde_json::to_value(back).unwrap()).unwrap();
+        assert_eq!(back.mining_mode, MiningMode::Drops);
+        assert!(back.saved_streamers().is_empty());
+        let hybrid = back.patched(&json!({"mining_mode":"hybrid"})).unwrap();
+        assert_eq!(hybrid.saved_streamers(), saved.saved_streamers());
+        assert_eq!(hybrid.games_to_watch, old.games_to_watch);
     }
 
     #[test]

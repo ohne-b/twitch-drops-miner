@@ -62,7 +62,7 @@ impl Mining {
     // A full directory may have dropped the new leader. In-flight discovery
     // still ranks streams using the campaign snapshot from before the change.
     pub(super) fn discovery_may_be_truncated(&self) -> bool {
-        self.mode == MiningMode::Drops
+        self.mode != MiningMode::Watchtime
             && (self.channels.len() >= MAX_CHANNELS || self.busy.contains(&JobKind::Channels))
     }
 
@@ -224,7 +224,7 @@ impl Mining {
         // Keep the intent stable until the lookup and its timer have been applied together.
         let receiver = self.intent.clone();
         let intent = receiver.borrow();
-        if self.mode == MiningMode::Drops
+        if self.mode != MiningMode::Watchtime
             && intent.mode_revision == self.seen.mode_revision
             && intent.manual_revision == revision
             && let WatchTarget::Login(_, duration) = &intent.target
