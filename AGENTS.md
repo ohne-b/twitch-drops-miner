@@ -243,7 +243,8 @@ embed it and run without a build tool/runtime companion. Production builds never
   live Drops channel, use the saved Watchtime order and return to Drops as soon as
   a live match is known. Keep Up next, inventory, claims and discovery running.
   A change of role on the same broadcast fences old progress polls and clears
-  progress and claim waits without sending another beacon early.
+  progress and claim waits. Honor in-flight beacon acknowledgements on that broadcast.
+  A replacement broadcast starts fresh even if the broadcaster ID is unchanged.
   In `watchtime`, watch one live saved streamer at a time,
   in list order, regardless of inventory, game or Drops support. Switch as soon as a higher
   priority goes live, subject to normal failed-stream cooldowns. Wait if none are live.
@@ -255,7 +256,10 @@ embed it and run without a build tool/runtime companion. Production builds never
 - Save only bounded, unique Twitch IDs, logins and display names from search, up to the
   existing 199-channel limit. Check IDs on live resolution so a reassigned login cannot
   redirect a watch. Subscribe to saved channels including offline ones. Hybrid keeps
-  separate live checks so streamer lookups never replace Drops metadata or block discovery.
+  separate live checks so streamer lookups never grant Drops eligibility or block discovery.
+  For matching IDs and logins, reconcile broadcast evidence by request time in either
+  completion order. Preserve newer offline events even before a first directory or
+  manual lookup returns. Recheck Drops eligibility when a saved check finds a new broadcast.
   Deduplicate IDs and cap subscriptions and published rows at 199, keeping the active
   watch and ranked directory first. Check all saved identities even outside the topic limit.
   Resolve StreamInfo

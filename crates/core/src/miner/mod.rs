@@ -170,6 +170,7 @@ struct Mining {
     next_retry: Instant,
     refresh_channels: HashMap<u64, Instant>,
     channel_events: HashMap<u64, Instant>,
+    broadcast_checks: HashMap<u64, Instant>,
     beacon_events: HashMap<u64, Instant>,
     viewer_events: HashMap<u64, Instant>,
     notifications: HashSet<String>,
@@ -294,6 +295,7 @@ impl Mining {
             next_retry: now,
             refresh_channels: HashMap::new(),
             channel_events: HashMap::new(),
+            broadcast_checks: HashMap::new(),
             beacon_events: HashMap::new(),
             viewer_events: HashMap::new(),
             notifications: HashSet::new(),
@@ -403,6 +405,7 @@ impl Mining {
             self.claim_wait = None;
             self.refresh_channels.clear();
             self.channel_events.clear();
+            self.broadcast_checks.clear();
             self.beacon_events.clear();
             self.viewer_events.clear();
             self.status = InventoryStatus::default();

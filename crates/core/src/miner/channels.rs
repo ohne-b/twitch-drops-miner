@@ -56,6 +56,7 @@ impl Mining {
                 .remove(&streamer.id)
                 .filter(|c| c.identity.login == streamer.login)
                 .unwrap_or_else(|| {
+                    self.broadcast_checks.remove(&streamer.id);
                     self.refresh_streamers.insert(streamer.id, Instant::now());
                     Channel::offline(streamer.clone(), false)
                 });
@@ -127,6 +128,7 @@ impl Mining {
         self.refresh_channels.retain(|id, _| ids.contains(id));
         let saved: HashSet<_> = self.streamers.iter().map(|c| c.identity.id).collect();
         self.refresh_streamers.retain(|id, _| saved.contains(id));
+        self.broadcast_checks.retain(|id, _| saved.contains(id));
         ids.extend(saved);
         self.channel_events.retain(|id, _| ids.contains(id));
         self.beacon_events.retain(|id, _| ids.contains(id));
@@ -171,22 +173,23 @@ impl Mining {
     ) {
         for channel in channels {
             let id = channel.identity.id;
-            let (current, stale) = match source {
-                Source::Drops => (
-                    &self.channels,
-                    self.channel_events
-                        .get(&id)
-                        .is_some_and(|at| *at > requested_at),
-                ),
+            let stale = match source {
+                Source::Drops => self
+                    .channel_events
+                    .get(&id)
+                    .is_some_and(|at| *at > requested_at),
                 // Offline removes the pending check. Stream-up schedules a newer check.
-                Source::Streamers => (
-                    &self.streamers,
-                    self.refresh_streamers
-                        .get(&id)
-                        .is_none_or(|due| *due > requested_at),
-                ),
-            };
-            let current = current.iter().find(|c| c.identity.id == id);
+                Source::Streamers => self
+                    .refresh_streamers
+                    .get(&id)
+                    .is_none_or(|due| *due > requested_at),
+            } || !self.reconcile_broadcast(channel, source, requested_at);
+            let current = match source {
+                Source::Drops => &self.channels,
+                Source::Streamers => &self.streamers,
+            }
+            .iter()
+            .find(|c| c.identity.id == id);
             if stale {
                 if let Some(current) = current {
                     *channel = current.clone();
@@ -196,6 +199,12 @@ impl Mining {
                     *channel = Channel::offline(channel.identity.clone(), channel.acl_based);
                     if let Some(due) = self.refresh_streamers.get(&id) {
                         self.refresh_channels.insert(id, *due);
+                    } else if self
+                        .streamers
+                        .iter()
+                        .any(|c| c.identity.id == id && c.online())
+                    {
+                        self.refresh_channels.insert(id, Instant::now());
                     }
                 }
                 continue;
@@ -220,6 +229,47 @@ impl Mining {
                 }
             }
         }
+    }
+
+    // A broadcast can occur in both lists. Order evidence by request time,
+    // allowing older Drops metadata only for the same verified broadcast.
+    fn reconcile_broadcast(&mut self, incoming: &Channel, source: Source, at: Instant) -> bool {
+        let id = incoming.identity.id;
+        let same_identity =
+            |c: &&mut Channel| c.identity.id == id && c.identity.login == incoming.identity.login;
+        let Some(saved) = self.streamers.iter_mut().find(same_identity) else {
+            return true;
+        };
+        if self
+            .broadcast_checks
+            .get(&id)
+            .is_some_and(|newer| *newer > at)
+        {
+            return source == Source::Drops && saved.broadcast_id == incoming.broadcast_id;
+        }
+        self.broadcast_checks.insert(id, at);
+        match source {
+            Source::Drops => {
+                if saved.broadcast_id != incoming.broadcast_id {
+                    saved.broadcast_id.clone_from(&incoming.broadcast_id);
+                    saved.game.clone_from(&incoming.game);
+                    saved.viewers = incoming.viewers;
+                    saved.beacon_url.clone_from(&incoming.beacon_url);
+                }
+            }
+            Source::Streamers => {
+                if let Some(listed) = self.channels.iter_mut().find(same_identity)
+                    && listed.broadcast_id != incoming.broadcast_id
+                {
+                    // A StreamInfo-only answer cannot certify Drops eligibility.
+                    *listed = Channel::offline(listed.identity.clone(), listed.acl_based);
+                    if incoming.online() {
+                        self.refresh_channels.entry(id).or_insert(at);
+                    }
+                }
+            }
+        }
+        true
     }
 
     pub(super) fn apply_manual(&mut self, intent: &Intent) {
