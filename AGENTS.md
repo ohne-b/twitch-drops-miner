@@ -240,7 +240,9 @@ embed it and run without a build tool/runtime companion. Production builds never
   in list order, regardless of inventory, game or Drops support. Switch as soon as a higher
   priority goes live, subject to normal failed-stream cooldowns. Wait if none are live.
   Entering Watchtime ends pending and active manual selections. Returning to Drops restores
-  game-based discovery. Cancel obsolete channel reads and progress polls on mode or
+  game-based discovery. Carry an in-memory mode revision through saves, manual commands,
+  publication and network renewal so even a coalesced round trip ends prior selections.
+  Cancel obsolete channel reads and progress polls on mode or
   Watchtime list changes. Discard late results, preserving accepted claims.
 - Save only bounded, unique Twitch IDs, logins and display names from search, up to the
   existing 199-channel limit. Check IDs on live resolution so a reassigned login cannot

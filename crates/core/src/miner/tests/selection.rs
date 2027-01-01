@@ -480,7 +480,9 @@ async fn channel_choice_during_hourly_reload_is_retained_until_channels_are_read
             .iter()
             .any(|c| c.id == 11)
     );
-    app.command(Command::SelectChannel(11, None)).await.unwrap();
+    app.command(Command::SelectChannel(11, None, 0))
+        .await
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let state = app.snapshot.read().await;

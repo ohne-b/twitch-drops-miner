@@ -502,3 +502,80 @@ async fn saving_during_publication_prevents_old_watch_and_playback_requests() {
         pool.close().await;
     }
 }
+
+#[tokio::test]
+async fn queued_mode_round_trip_supersedes_manual_watches_and_lookups_across_renewal() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, intent, mut pool) = miner(&server).await;
+    let directory = tempfile::tempdir().unwrap();
+    let (app, mut commands) = App::open(directory.path().into()).unwrap();
+    miner.app = app.clone();
+    let drops = select(&mut miner).await;
+    app.change_settings(|_| Ok(drops.clone())).await.unwrap();
+    intent.send_modify(|v| v.select(WatchTarget::Channel(10, None)));
+    miner.apply_intent(&pool).await;
+    intent.send_modify(|v| v.select(WatchTarget::Login("other".into(), None)));
+    miner.apply_intent(&pool).await;
+    let saved = miner.resume();
+    assert!(saved.manual.is_some() && saved.lookup.is_some());
+    let channel = miner.channels[0].clone();
+
+    // Hold both notifications until both disk writes finish, as can happen
+    // while the supervisor drains an old network generation.
+    let mut queued = vec![];
+    for mode in ["watchtime", "drops"] {
+        let app = app.clone();
+        let write = tokio::spawn(async move {
+            app.update_settings(json!({"mining_mode":mode}))
+                .await
+                .unwrap()
+        });
+        let request = tokio::time::timeout(Duration::from_secs(5), commands.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(request.command, Command::SettingsChanged));
+        queued.push((request, write));
+    }
+    let current = app.settings.read().await.clone();
+    assert_eq!(current.mode_revision, 2);
+    assert_eq!(
+        serde_json::to_value(&current).unwrap(),
+        serde_json::to_value(&drops).unwrap()
+    );
+    miner.publish = true;
+    miner.publish_and_schedule(&drops).await.unwrap();
+    assert!(miner.jobs.is_empty());
+    assert!(!app.snapshot.read().await.manual_mode.active);
+
+    for (request, write) in queued {
+        intent.send_modify(|v| v.settings += 1);
+        request.complete.send(Ok(())).unwrap();
+        write.await.unwrap();
+    }
+    for renew in [false, true] {
+        if renew {
+            miner.restore(&saved);
+        }
+        miner.apply_intent(&pool).await;
+        miner.reselect(&current).await;
+        miner
+            .complete_lookup(
+                saved.seen.manual_revision,
+                Instant::now(),
+                Ok(Some(channel.clone())),
+                &pool,
+            )
+            .unwrap();
+        assert!(miner.manual.is_none() && miner.manual_pending.is_none() && miner.lookup.is_none());
+        assert!(miner.watching.is_none() && miner.channels.is_empty());
+    }
+    // A genuinely new manual command still works in the new Drops session.
+    intent.send_modify(|v| {
+        v.mode_revision = current.mode_revision;
+        v.select(WatchTarget::Login("fresh".into(), None));
+    });
+    miner.apply_intent(&pool).await;
+    assert_eq!(miner.manual_pending.as_deref(), Some("fresh"));
+    pool.close().await;
+}

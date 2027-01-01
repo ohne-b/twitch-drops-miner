@@ -158,9 +158,13 @@ impl Application {
         if self.snapshot.read().await.login.user_id.is_none() {
             return Err(AppError::LoginRequired);
         }
-        if self.settings.read().await.watchtime() {
-            return Err(AppError::InvalidRequest);
-        }
+        let mode_revision = {
+            let settings = self.settings.read().await;
+            if settings.watchtime() {
+                return Err(AppError::InvalidRequest);
+            }
+            settings.mode_revision
+        };
         if selection
             .duration_minutes
             .is_some_and(|m| !(1..=1440).contains(&m))
@@ -176,7 +180,9 @@ impl Application {
         if let Some(channel) = selection.channel {
             let login =
                 crate::twitch::channels::channel_login(&channel).ok_or(AppError::InvalidChannel)?;
-            return self.command(Command::MineChannel(login, duration)).await;
+            return self
+                .command(Command::MineChannel(login, duration, mode_revision))
+                .await;
         }
         let channel_id = selection.channel_id.ok_or(AppError::InvalidRequest)?;
         if !self
@@ -189,7 +195,7 @@ impl Application {
         {
             return Err(AppError::ChannelNotFound);
         }
-        self.command(Command::SelectChannel(channel_id, duration))
+        self.command(Command::SelectChannel(channel_id, duration, mode_revision))
             .await
     }
 
@@ -280,7 +286,10 @@ mod tests {
                 .await,
             Err(AppError::SettingsConflict)
         ));
-        assert!(app.data.settings().unwrap() == saved.values);
+        assert_eq!(
+            serde_json::to_value(app.data.settings().unwrap()).unwrap(),
+            serde_json::to_value(saved.values).unwrap()
+        );
     }
 
     #[tokio::test]

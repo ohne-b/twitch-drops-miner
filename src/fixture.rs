@@ -316,7 +316,7 @@ async fn commands(
             .as_ref()
             .map_or(Command::ExitManual, |r| r.command.clone())
         {
-            Command::SelectChannel(id, duration) => {
+            Command::SelectChannel(id, duration, _) => {
                 manual_until = duration.map(|duration| tokio::time::Instant::now() + duration);
                 let mode = {
                     let mut state = app.snapshot.write().await;
@@ -356,7 +356,7 @@ async fn commands(
                 app.snapshot.write().await.manual_mode = mode.clone();
                 web.sockets.emit("manual_mode_update", &mode).await;
             }
-            Command::MineChannel(login, duration) => {
+            Command::MineChannel(login, duration, _) => {
                 let mode = if login == "missing" {
                     ManualMode {
                         error: Some(crate::web::message("gui.channels.not_found", &[])),

@@ -121,17 +121,6 @@ impl Miner {
                     Command::SettingsChanged => {
                         let changed = {
                             let current = self.app.settings.read().await;
-                            if current.watchtime() {
-                                // A coalesced round trip through Watchtime must still end a
-                                // manual timer or pending lookup when returning to Drops.
-                                intent.send_if_modified(|intent| {
-                                    if matches!(intent.target, WatchTarget::Automatic) {
-                                        return false;
-                                    }
-                                    intent.select(WatchTarget::Automatic);
-                                    true
-                                });
-                            }
                             current.proxy != settings.proxy
                                 || current.connection_quality != settings.connection_quality
                         };
@@ -151,11 +140,24 @@ impl Miner {
                         }
                         intent.send_modify(|v| v.request_refresh(clear_cache));
                     }
-                    Command::SelectChannel(id, duration) => {
-                        intent.send_modify(|v| v.select(WatchTarget::Channel(id, duration)));
+                    Command::SelectChannel(_, _, revision)
+                    | Command::MineChannel(_, _, revision)
+                        if revision != self.app.settings.read().await.mode_revision =>
+                    {
+                        let _ = complete.send(Err("Mining mode changed".into()));
+                        continue;
                     }
-                    Command::MineChannel(login, duration) => {
-                        intent.send_modify(|v| v.select(WatchTarget::Login(login, duration)));
+                    Command::SelectChannel(id, duration, revision) => {
+                        intent.send_modify(|v| {
+                            v.mode_revision = revision;
+                            v.select(WatchTarget::Channel(id, duration));
+                        });
+                    }
+                    Command::MineChannel(login, duration, revision) => {
+                        intent.send_modify(|v| {
+                            v.mode_revision = revision;
+                            v.select(WatchTarget::Login(login, duration));
+                        });
                     }
                     Command::ExitManual => intent.send_modify(|v| v.select(WatchTarget::Automatic)),
                 }

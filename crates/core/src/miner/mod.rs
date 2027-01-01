@@ -55,6 +55,7 @@ struct Intent {
     clear: u64,
     settings: u64,
     manual_revision: u64,
+    mode_revision: u64,
     target: WatchTarget,
 }
 

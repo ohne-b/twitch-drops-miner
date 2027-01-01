@@ -154,6 +154,8 @@ impl Mining {
             // placeholder until its own publication, but finish inventory normally.
             let saved = &state.settings.values;
             if self.mode == settings.mining_mode
+                && self.seen.mode_revision == saved.mode_revision
+                && settings.mode_revision == saved.mode_revision
                 && saved.mining_mode == settings.mining_mode
                 && (!settings.watchtime()
                     || saved.streamers_to_watch == settings.streamers_to_watch)

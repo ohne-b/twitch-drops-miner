@@ -5,9 +5,11 @@ impl Mining {
     /// Watchtime subscribes to saved broadcasters, including offline ones. Reordering
     /// keeps live stream evidence and never depends on campaign discovery.
     pub(super) fn sync_channel_source(&mut self, settings: &Settings, pool: &PubSub) {
-        let switched = self.mode != settings.mining_mode;
+        let switched =
+            self.mode != settings.mining_mode || self.seen.mode_revision != settings.mode_revision;
         if switched {
             self.mode = settings.mining_mode;
+            self.seen.mode_revision = settings.mode_revision;
             self.channels.clear();
             self.channels_loaded = false;
             self.channels_dirty = !settings.watchtime();
@@ -155,8 +157,12 @@ impl Mining {
     }
 
     pub(super) fn apply_manual(&mut self, intent: &Intent) {
-        if self.mode == MiningMode::Watchtime {
-            self.seen.manual_revision = intent.manual_revision;
+        // A directory completion may see a new command before this worker has
+        // synchronized its mode. Do not consume a selection from another revision.
+        if self.mode == MiningMode::Watchtime
+            || (intent.mode_revision != self.seen.mode_revision
+                && !matches!(intent.target, WatchTarget::Automatic))
+        {
             return;
         }
         if intent.manual_revision == self.seen.manual_revision
@@ -207,6 +213,7 @@ impl Mining {
         let receiver = self.intent.clone();
         let intent = receiver.borrow();
         if self.mode == MiningMode::Drops
+            && intent.mode_revision == self.seen.mode_revision
             && intent.manual_revision == revision
             && let WatchTarget::Login(_, duration) = &intent.target
         {

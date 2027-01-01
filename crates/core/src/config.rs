@@ -103,6 +103,10 @@ pub enum ProgressTimeFormat {
 #[serde(default)]
 pub struct Settings {
     pub mining_mode: MiningMode,
+    /// Process-local. A round trip through Watchtime still ends a manual watch
+    /// even when the worker only observes the final Drops settings.
+    #[serde(skip)]
+    pub(crate) mode_revision: u64,
     pub streamers_to_watch: Vec<ChannelIdentity>,
     pub games_to_watch: Vec<String>,
     pub game_metadata: Vec<GameMetadata>,
@@ -129,6 +133,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             mining_mode: MiningMode::Drops,
+            mode_revision: 0,
             streamers_to_watch: vec![],
             games_to_watch: vec![],
             game_metadata: vec![],
@@ -257,6 +262,9 @@ impl Settings {
         }
         let mut result: Self = serde_json::from_value(current).map_err(|_| InvalidSettings)?;
         result.normalize()?;
+        result.mode_revision = self
+            .mode_revision
+            .wrapping_add(u64::from(result.mining_mode != self.mining_mode));
         Ok(result)
     }
 
