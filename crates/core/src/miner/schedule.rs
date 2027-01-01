@@ -31,7 +31,8 @@ impl Mining {
         now: Instant,
         wall: chrono::DateTime<Utc>,
     ) {
-        if settings.skip_insufficient_time
+        if !settings.watchtime()
+            && settings.skip_insufficient_time
             && !settings.mining_paused
             && self.manual.is_none()
             && now >= self.next_time_check
@@ -149,10 +150,18 @@ impl Mining {
             .collect();
         if !updates.is_empty() {
             let client = self.client.clone();
+            let watchtime = self.mode == MiningMode::Watchtime;
             self.spawn(JobKind::Update, async move {
                 let mut updates = updates;
                 let requested_at = Instant::now();
-                let result = if manual_update.is_some() {
+                let result = if watchtime {
+                    tokio::time::timeout(
+                        Duration::from_secs(30),
+                        client.update_streamers(&mut updates),
+                    )
+                    .await
+                    .unwrap_or(Err(TwitchError::Network))
+                } else if manual_update.is_some() {
                     client.update_manual_channel(&mut updates[0]).await
                 } else {
                     client.update_channels(&mut updates).await
@@ -169,14 +178,10 @@ impl Mining {
     }
 
     async fn schedule_discovery(&mut self, settings: &Settings, now: Instant) {
-        if [
-            JobKind::Inventory,
-            JobKind::Channels,
-            JobKind::Update,
-            JobKind::Notification,
-        ]
-        .iter()
-        .any(|kind| self.busy.contains(kind))
+        if [JobKind::Inventory, JobKind::Channels, JobKind::Notification]
+            .iter()
+            .any(|kind| self.busy.contains(kind))
+            || (!settings.watchtime() && self.busy.contains(&JobKind::Update))
         {
             return;
         }
@@ -198,7 +203,7 @@ impl Mining {
             });
             return;
         }
-        if self.channels_dirty {
+        if self.channels_dirty && !settings.watchtime() {
             self.channels_dirty = false;
             let client = self.client.clone();
             let campaigns = self.campaigns.clone();

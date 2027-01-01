@@ -2,6 +2,57 @@ use super::*;
 use crate::twitch::channels::MAX_CHANNELS;
 
 impl Mining {
+    /// Watchtime subscribes to saved broadcasters, including offline ones. Reordering
+    /// keeps live stream evidence and never depends on campaign discovery.
+    pub(super) fn sync_channel_source(&mut self, settings: &Settings, pool: &PubSub) {
+        let switched = self.mode != settings.mining_mode;
+        if switched {
+            self.mode = settings.mining_mode;
+            self.channels.clear();
+            self.channels_loaded = false;
+            self.channels_dirty = !settings.watchtime();
+            self.manual = None;
+            self.manual_pending = None;
+            self.manual_error = None;
+            self.lookup = None;
+            self.refresh_channels.clear();
+            self.next_retry = Instant::now();
+        }
+        if settings.watchtime() {
+            if !switched
+                && self.channels_loaded
+                && self
+                    .channels
+                    .iter()
+                    .map(|c| (c.identity.id, &c.identity.login))
+                    .eq(settings.streamers_to_watch.iter().map(|s| (s.id, &s.login)))
+            {
+                return;
+            }
+            let mut known: HashMap<_, _> = self
+                .channels
+                .drain(..)
+                .map(|c| (c.identity.id, c))
+                .collect();
+            for streamer in &settings.streamers_to_watch {
+                let channel = known
+                    .remove(&streamer.id)
+                    .filter(|c| c.identity.login == streamer.login)
+                    .unwrap_or_else(|| {
+                        self.refresh_channels.insert(streamer.id, Instant::now());
+                        Channel::offline(streamer.clone(), false)
+                    });
+                self.channels.push(channel);
+            }
+            self.channels_loaded = true;
+        } else if !switched {
+            return;
+        }
+        self.channel_revision = self.channel_revision.wrapping_add(1);
+        self.reconcile_subscriptions(pool);
+        self.publish = true;
+    }
+
     pub(super) fn subscribe_channels(&self, pool: &PubSub) {
         let ids: Vec<_> = self
             .channels
@@ -34,13 +85,17 @@ impl Mining {
         self.channels = channels;
         self.channels_loaded = true;
         self.apply_manual(&intent);
+        self.reconcile_subscriptions(pool);
+        self.publish = true;
+    }
+
+    fn reconcile_subscriptions(&mut self, pool: &PubSub) {
         let ids: HashSet<_> = self.channels.iter().map(|c| c.identity.id).collect();
         self.channel_events.retain(|id, _| ids.contains(id));
         self.beacon_events.retain(|id, _| ids.contains(id));
         self.viewer_events.retain(|id, _| ids.contains(id));
         self.refresh_channels.retain(|id, _| ids.contains(id));
         self.subscribe_channels(pool);
-        self.publish = true;
     }
 
     pub(super) fn update_channels(&mut self, mut updated: Vec<Channel>, requested_at: Instant) {
@@ -101,6 +156,10 @@ impl Mining {
     }
 
     pub(super) fn apply_manual(&mut self, intent: &Intent) {
+        if self.mode == MiningMode::Watchtime {
+            self.seen.manual_revision = intent.manual_revision;
+            return;
+        }
         if intent.manual_revision == self.seen.manual_revision
             || matches!(intent.target, WatchTarget::Channel(..)) && !self.channels_loaded
         {
@@ -148,7 +207,8 @@ impl Mining {
         // Keep the intent stable until the lookup and its timer have been applied together.
         let receiver = self.intent.clone();
         let intent = receiver.borrow();
-        if intent.manual_revision == revision
+        if self.mode == MiningMode::Drops
+            && intent.manual_revision == revision
             && let WatchTarget::Login(_, duration) = &intent.target
         {
             let error = self.finish_manual(result, requested_at, *duration);

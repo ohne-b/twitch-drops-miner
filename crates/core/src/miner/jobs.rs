@@ -62,6 +62,7 @@ pub(super) enum Job {
 
 pub(super) struct CompletedJob {
     epoch: u64,
+    channel_revision: u64,
     kind: JobKind,
     job: Job,
 }
@@ -103,10 +104,12 @@ impl Mining {
         future: impl Future<Output = Job> + Send + 'static,
     ) {
         let epoch = self.epoch;
+        let channel_revision = self.channel_revision;
         self.busy.insert(kind);
         let abort = self.jobs.spawn(async move {
             CompletedJob {
                 epoch,
+                channel_revision,
                 kind,
                 job: future.await,
             }
@@ -136,6 +139,16 @@ impl Mining {
             JobKind::Watch => self.watch_abort = None,
             JobKind::Playback => self.playback_cancel = None,
             _ => {}
+        }
+        // Directory and stream responses belong to the channel set that requested
+        // them. Inventory, notifications and accepted claims span mode switches.
+        if completed.channel_revision != self.channel_revision
+            && matches!(
+                completed.kind,
+                JobKind::Manual | JobKind::Channels | JobKind::Update
+            )
+        {
+            return Ok(());
         }
         // A cache clear fences old reads, but never discards a durable claim receipt.
         if completed.epoch == self.epoch || matches!(completed.job, Job::Claim { .. }) {

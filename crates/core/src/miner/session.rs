@@ -121,6 +121,17 @@ impl Miner {
                     Command::SettingsChanged => {
                         let changed = {
                             let current = self.app.settings.read().await;
+                            if current.watchtime() {
+                                // A coalesced round trip through Watchtime must still end a
+                                // manual timer or pending lookup when returning to Drops.
+                                intent.send_if_modified(|intent| {
+                                    if matches!(intent.target, WatchTarget::Automatic) {
+                                        return false;
+                                    }
+                                    intent.select(WatchTarget::Automatic);
+                                    true
+                                });
+                            }
                             current.proxy != settings.proxy
                                 || current.connection_quality != settings.connection_quality
                         };

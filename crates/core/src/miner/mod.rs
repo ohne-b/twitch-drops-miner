@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     app::{Application as App, Command, CommandRequest, message},
-    config::Settings,
+    config::{MiningMode, Settings},
     domain::{Campaign, Channel, Drop, MAX_ESTIMATED_MINUTES, wanted_items},
     dto::{InventoryStatus, Login, ManualMode, RefreshState},
     store::{ClaimJournal, PendingClaim},
@@ -130,6 +130,8 @@ struct Mining {
     campaigns: Vec<Campaign>,
     channels: Vec<Channel>,
     channels_loaded: bool,
+    mode: MiningMode,
+    channel_revision: u64,
     status: InventoryStatus,
     watching: Option<u64>,
     paused: bool,
@@ -242,6 +244,8 @@ impl Mining {
             campaigns: vec![],
             channels: vec![],
             channels_loaded: false,
+            mode: MiningMode::Drops,
+            channel_revision: 0,
             status: InventoryStatus::default(),
             watching: None,
             paused: false,
@@ -311,6 +315,8 @@ impl Mining {
                 self.set_transition();
             }
             let settings = self.app.settings.read().await.clone();
+            // A settings write may finish before its command reaches the supervisor.
+            self.sync_channel_source(&settings, pool);
             self.reselect(&settings).await;
             if self.publish {
                 self.publish(&settings).await?;
@@ -361,15 +367,12 @@ impl Mining {
                 intent.clear != self.seen.clear || !self.busy.contains(&JobKind::Inventory);
             self.next_retry = Instant::now();
         }
+        let settings = self.app.settings.read().await.clone();
+        self.sync_channel_source(&settings, pool);
         if intent.settings != self.seen.settings {
             self.channels_dirty = true;
             self.publish = true;
-            let minutes = self
-                .app
-                .settings
-                .read()
-                .await
-                .minimum_refresh_interval_minutes;
+            let minutes = settings.minimum_refresh_interval_minutes;
             self.next_refresh = self.last_inventory + Duration::from_secs(u64::from(minutes) * 60);
         }
         self.apply_manual(&intent);
