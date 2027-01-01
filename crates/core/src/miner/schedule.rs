@@ -15,7 +15,10 @@ impl Mining {
             if settings.auto_claim_drops && self.schedule_claim(settings, now, wall).await {
                 return;
             }
-            if self.schedule_watch(settings, now) {
+            // A claim-journal read can also overlap a pause or selection change.
+            let app = self.app.clone();
+            let current = app.settings.read().await;
+            if *current == *settings && self.schedule_watch(settings, now) {
                 return;
             }
         }

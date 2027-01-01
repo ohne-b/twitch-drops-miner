@@ -435,3 +435,35 @@ async fn replacement_broadcast_cancels_the_old_beacon_and_resets_its_failures() 
     finish_job(&mut miner, &pool).await;
     pool.close().await;
 }
+
+#[tokio::test]
+async fn saving_during_publication_prevents_old_watch_and_playback_requests() {
+    for pause in [false, true] {
+        let server = MockServer::start().await;
+        let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+        let settings = select(&mut miner).await;
+        miner.publish = true;
+        let app = miner.app.clone();
+        let archive = app.archive.lock().await;
+        let mut next = priorities();
+        if pause {
+            next = settings.clone();
+            next.mining_paused = true;
+        }
+        {
+            let publish = miner.publish_and_schedule(&settings);
+            tokio::pin!(publish);
+            // Poll through the archive dispatch before completing the save.
+            tokio::select! {
+                biased;
+                result = &mut publish => panic!("archive was locked: {result:?}"),
+                _ = tokio::task::yield_now() => {}
+            }
+            app.change_settings(|_| Ok(next)).await.unwrap();
+            drop(archive);
+            publish.await.unwrap();
+        }
+        assert!(miner.jobs.is_empty());
+        pool.close().await;
+    }
+}

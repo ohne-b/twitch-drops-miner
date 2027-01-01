@@ -321,15 +321,26 @@ impl Mining {
             // A settings write may finish before its command reaches the supervisor.
             self.sync_channel_source(&settings, pool);
             self.reselect(&settings).await;
-            if self.publish {
-                self.publish(&settings).await?;
-                self.publish = false;
-            }
-            if Instant::now() >= self.next_retry {
-                self.schedule(&settings).await;
-            }
-            self.schedule_playback(&settings);
+            self.publish_and_schedule(&settings).await?;
         }
+    }
+
+    async fn publish_and_schedule(&mut self, settings: &Settings) -> Result<(), TwitchError> {
+        if self.publish {
+            self.publish(settings).await?;
+            self.publish = false;
+        }
+        // Archiving and discovery can both yield to a settings save. Leave the
+        // next selection to the worker loop before starting any obsolete work.
+        if Instant::now() >= self.next_retry && *self.app.settings.read().await == *settings {
+            self.schedule(settings).await;
+        }
+        let app = self.app.clone();
+        let current = app.settings.read().await;
+        if *current == *settings {
+            self.schedule_playback(settings);
+        }
+        Ok(())
     }
 
     async fn apply_intent(&mut self, pool: &PubSub) {
