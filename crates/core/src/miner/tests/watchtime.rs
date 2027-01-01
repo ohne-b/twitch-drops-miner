@@ -207,8 +207,43 @@ async fn incomplete_streamer_batches_retry_only_missing_rows_without_stalling_th
     let state = miner.app.snapshot.read().await;
     assert_eq!(state.channels.len(), 20);
     assert!(state.channels.iter().all(|c| c.online && c.id != 1));
+    let warning = state
+        .activity
+        .iter()
+        .find(|event| {
+            event
+                .args
+                .get("operation")
+                .is_some_and(|op| op == "streamers")
+        })
+        .unwrap();
+    assert!(!warning.recovered);
+    let warning_id = warning.id;
     drop(state);
     assert_eq!(miner.refresh_channels.len(), 1);
+    miner.refresh_channels.insert(1, Instant::now());
+    miner
+        .complete(
+            Job::Streamers {
+                ids: vec![1],
+                result: Ok(vec![miner.channels[0].clone()]),
+                requested_at: Instant::now(),
+            },
+            &pool,
+        )
+        .await
+        .unwrap();
+    assert!(miner.refresh_channels.is_empty());
+    assert!(
+        miner
+            .app
+            .snapshot
+            .read()
+            .await
+            .activity
+            .iter()
+            .any(|event| event.id == warning_id && event.recovered)
+    );
     pool.close().await;
 }
 

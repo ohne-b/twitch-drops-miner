@@ -82,7 +82,8 @@ impl Job {
             Self::Playback { .. } => ("playback", Category::Mining),
             Self::Poll { .. } => ("progress", Category::Mining),
             Self::Claim { .. } => ("claim", Category::Claims),
-            Self::Update { .. } | Self::Streamers { .. } => ("streams", Category::Mining),
+            Self::Update { .. } => ("streams", Category::Mining),
+            Self::Streamers { .. } => ("streamers", Category::Mining),
             Self::Notification(_) => ("notification", Category::Account),
         };
         let mut event = ActivityEvent::new(
@@ -261,6 +262,11 @@ impl Mining {
                     {
                         *due = now + Duration::from_secs(10);
                     }
+                }
+                // Batches share one Activity entry. A healthy batch alone cannot
+                // confirm recovery while earlier lookups still await a retry.
+                if outcome.is_ok() && !self.refresh_channels.is_empty() {
+                    return Ok(());
                 }
                 outcome
             }
