@@ -69,6 +69,29 @@ async fn reward_target_switches_games_without_overriding_manual_or_adding_the_ga
 }
 
 #[tokio::test]
+async fn reward_target_rediscovers_a_game_when_confirmation_clears_the_estimate_ceiling() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let settings = select(&mut miner)
+        .await
+        .patched(&json!({"reward_target":{"campaign_id":"extra","drop_id":"drop-extra"}}))
+        .unwrap();
+    add_other_game(&mut miner);
+    miner.channels.pop();
+    for minutes in [12, 13] {
+        miner.campaigns[1].drops[0].estimated_minutes = MAX_ESTIMATED_MINUTES;
+        assert!(!miner.campaigns[1].can_mine(&settings, Utc::now()));
+        assert!(miner.confirm("drop-extra", minutes, &settings));
+        assert!(miner.campaigns[1].can_mine(&settings, Utc::now()));
+        assert!(miner.channels_dirty);
+        miner.channels_dirty = false;
+        assert!(miner.confirm("drop-extra", minutes, &settings));
+        assert!(!miner.channels_dirty);
+    }
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn reward_target_rediscovers_a_skipped_game_when_confirmed_progress_makes_it_fit() {
     let server = MockServer::start().await;
     let (_dir, mut miner, _intent, mut pool) = miner(&server).await;

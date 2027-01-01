@@ -192,8 +192,9 @@ impl Mining {
         {
             let now = Utc::now();
             let previous_priority = truncated.then(|| campaign.mining_priority(settings, now));
+            let stalled = campaign.drops[index].estimated_minutes >= MAX_ESTIMATED_MINUTES;
             let was_ineligible =
-                settings.skip_insufficient_time && !campaign.can_mine(settings, now);
+                (stalled || settings.skip_insufficient_time) && !campaign.can_mine(settings, now);
             let drop = &mut campaign.drops[index];
             // Delayed progress cannot undo confirmed completion or restore an old card.
             let previous_report = drop.reported_minutes.unwrap_or(drop.confirmed_minutes);
@@ -211,9 +212,9 @@ impl Mining {
             let completed = !drop.claimed
                 && drop.watch_reward()
                 && drop.confirmed_minutes >= drop.required_minutes;
-            // Progress can promote an already eligible campaign, or make a
-            // skipped game eligible even if the directory was below capacity.
-            if drop.confirmed_minutes != previous_minutes
+            // Even unchanged minutes clear a stalled estimate. Discovery may
+            // have omitted the game entirely while it was ineligible.
+            if (stalled || drop.confirmed_minutes != previous_minutes)
                 && (previous_priority
                     .is_some_and(|rank| rank != campaign.mining_priority(settings, now))
                     || was_ineligible && campaign.can_mine(settings, now))
