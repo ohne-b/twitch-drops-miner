@@ -180,7 +180,12 @@ impl Mining {
                 && saved.saved_streamers() == settings.saved_streamers()
                 && self.matches_streamers(saved)
             {
-                if settings.watchtime() || mining.watchtime {
+                if settings.watchtime()
+                    || mining.watchtime
+                    || (!self.streamers.is_empty()
+                        && self.watching.is_none()
+                        && self.manual.is_none())
+                {
                     state.status = match mining.state {
                         MiningState::NoSelection => message("status.watchtime_empty", &[]),
                         MiningState::WaitingChannel => message("status.watchtime_waiting", &[]),

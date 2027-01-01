@@ -282,3 +282,22 @@ async fn role_change_accepts_a_delayed_beacon_only_for_the_same_broadcast() {
         pool.close().await;
     }
 }
+
+#[tokio::test]
+async fn last_streamer_going_offline_clears_the_watching_status() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = hybrid(&mut miner, &pool).await;
+    miner.event(Event::Offline(10)).await.unwrap();
+    miner.reselect(&settings).await;
+    miner.publish(&settings).await.unwrap();
+    assert!(miner.app.snapshot.read().await.status.contains("First"));
+    miner.event(Event::Offline(20)).await.unwrap();
+    miner.reselect(&settings).await;
+    miner.publish(&settings).await.unwrap();
+    let state = miner.app.snapshot.read().await;
+    assert_eq!(state.mining.state, MiningState::WaitingChannel);
+    assert_eq!(state.status, message("status.watchtime_waiting", &[]));
+    drop(state);
+    pool.close().await;
+}
