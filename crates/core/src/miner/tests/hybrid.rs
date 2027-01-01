@@ -1,0 +1,232 @@
+use super::*;
+use crate::{dto::MiningState, twitch::channels::MAX_CHANNELS};
+
+async fn hybrid(miner: &mut Mining, pool: &PubSub) -> Settings {
+    let settings = Settings::default()
+        .patched(&json!({
+            "games_to_watch": ["Rust"],
+            "mining_priority_mode": "smart",
+            "streamers_to_watch": [
+                {"id":20,"login":"first","name":"First"},
+                {"id":10,"login":"streamer","name":"Streamer"}
+            ]
+        }))
+        .unwrap();
+    miner
+        .app
+        .change_settings(|_| Ok(settings.clone()))
+        .await
+        .unwrap();
+    miner.sync_channel_source(&settings, pool);
+    let mut live = miner.streamers.clone();
+    live[0].broadcast_id = Some("stream2".into());
+    live[1].broadcast_id = miner.channels[0].broadcast_id.clone();
+    miner.update_channels(live, Instant::now(), Source::Streamers);
+    miner.reselect(&settings).await;
+    settings
+}
+
+#[tokio::test]
+async fn hybrid_falls_back_while_rewards_stay_queued_and_returns_on_live_evidence() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = hybrid(&mut miner, &pool).await;
+    let drops = miner.channels.clone();
+    miner.publish(&settings).await.unwrap();
+    {
+        let state = miner.app.snapshot.read().await;
+        assert_eq!(state.mining.channel_id, Some(10));
+        assert!(!state.mining.watchtime && state.current_drop.is_some());
+        assert_eq!(state.channels.len(), 2);
+        assert!(state.channels[0].drops_enabled && !state.channels[0].watchtime_only);
+        assert!(state.channels[1].watchtime_only);
+    }
+    miner.event(Event::Offline(10)).await.unwrap();
+    miner.reselect(&settings).await;
+    miner.publish(&settings).await.unwrap();
+    {
+        let state = miner.app.snapshot.read().await;
+        assert_eq!(state.mining.channel_id, Some(20));
+        assert!(state.mining.watchtime && state.current_drop.is_none());
+        assert_eq!(state.mining.state, MiningState::Watching);
+        assert!(!state.wanted_items.is_empty());
+        assert!(state.channels.iter().all(|c| c.watchtime_only));
+    }
+
+    // A durable claim can settle during fallback and must not pause beacons.
+    miner.claim_wait = Some(("prior".into(), Instant::now(), 0));
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watch_channel(&settings).unwrap().identity.id, 20);
+    assert!(miner.claim_wait.is_none());
+    miner.replace_channels(drops, Instant::now(), &pool);
+    miner.reselect(&settings).await;
+    miner.publish(&settings).await.unwrap();
+    let state = miner.app.snapshot.read().await;
+    assert_eq!(state.mining.channel_id, Some(10));
+    assert!(!state.mining.watchtime && state.current_drop.is_some());
+    drop(state);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn same_broadcast_switches_roles_without_extra_beacons_or_stale_progress() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = hybrid(&mut miner, &pool).await;
+    miner.event(Event::Offline(20)).await.unwrap();
+    let old = Instant::now();
+    let due = old + WATCH_INTERVAL;
+    miner.next_watch = due;
+    miner.poll_at = Some(old);
+    miner.last_progress = Some(("drop-one".into(), old));
+    miner.spawn(JobKind::Poll, std::future::pending());
+    miner.channels[0].drops_enabled = false;
+    miner.reselect(&settings).await;
+    finish_job(&mut miner, &pool).await;
+    assert_eq!(miner.watching, Some(10));
+    assert!(miner.watch_source == Source::Streamers);
+    assert!(miner.last_progress.is_none() && miner.poll_at.is_none());
+    assert_eq!(miner.next_watch, due);
+    assert!(miner.active_drop(&settings, Utc::now()).is_none());
+    miner.apply_poll(
+        10,
+        Instant::now(),
+        Some(&("drop-one".into(), 42)),
+        &settings,
+        Instant::now(),
+    );
+    assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 12);
+    miner.channels[0].drops_enabled = true;
+    miner.reselect(&settings).await;
+    miner.apply_poll(
+        10,
+        old,
+        Some(&("drop-one".into(), 42)),
+        &settings,
+        Instant::now(),
+    );
+    assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 12);
+    assert!(miner.watch_source == Source::Drops);
+    assert_eq!(miner.next_watch, due);
+    assert!(miner.active_drop(&settings, Utc::now()).is_some());
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn manual_waits_and_list_edits_do_not_cancel_directory_or_lookup_work() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let mut settings = hybrid(&mut miner, &pool).await;
+    miner.manual = Some(ManualSelection::new(10, None));
+    miner.event(Event::Offline(10)).await.unwrap();
+    miner.reselect(&settings).await;
+    assert!(miner.watching.is_none());
+    miner.manual = None;
+    miner.reselect(&settings).await;
+    miner.publish(&settings).await.unwrap();
+    assert_eq!(miner.watching, Some(20));
+    let reads = miner.channel_reads.clone();
+    miner.spawn(JobKind::Streamers, std::future::pending());
+    settings.streamers_to_watch.remove(0);
+    miner
+        .app
+        .change_settings(|_| Ok(settings.clone()))
+        .await
+        .unwrap();
+    miner.publish(&settings).await.unwrap();
+    assert!(miner.app.snapshot.read().await.mining.channel_id.is_none());
+    miner.sync_channel_source(&settings, &pool);
+    finish_job(&mut miner, &pool).await;
+    miner.reselect(&settings).await;
+    assert!(miner.watching.is_none());
+    assert!(!reads.is_cancelled());
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn full_directory_preserves_the_active_streamer_and_the_subscription_bound() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = hybrid(&mut miner, &pool).await;
+    let mut offline = miner.channels[0].clone();
+    offline.broadcast_id = None;
+    let full = (1..=MAX_CHANNELS)
+        .map(|id| {
+            let mut channel = offline.clone();
+            channel.identity.id = 1000 + id as u64;
+            channel
+        })
+        .collect();
+    miner.replace_channels(full, Instant::now(), &pool);
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(20));
+    let ids = miner.subscription_ids();
+    assert_eq!(ids.len(), MAX_CHANNELS);
+    assert_eq!(ids[0], 20);
+    assert_eq!(ids.into_iter().collect::<HashSet<_>>().len(), MAX_CHANNELS);
+    miner.publish(&settings).await.unwrap();
+    assert!(
+        miner
+            .app
+            .snapshot
+            .read()
+            .await
+            .channels
+            .iter()
+            .any(|c| c.id == 20 && c.watching)
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn renewal_restores_manual_selection_in_both_drops_capable_modes() {
+    for mode in [MiningMode::Hybrid, MiningMode::Drops] {
+        let server = MockServer::start().await;
+        let (_dir, mut miner, _, mut pool) = miner(&server).await;
+        let settings = Settings {
+            mining_mode: mode,
+            ..Settings::default()
+        };
+        miner.mode = mode;
+        miner.manual = Some(ManualSelection::new(10, Some(Duration::from_secs(60))));
+        miner.manual_pending = Some("first".into());
+        let saved = miner.resume();
+        miner.mode = MiningMode::default();
+        miner.channels.clear();
+        miner.restore(&saved);
+        miner.sync_channel_source(&settings, &pool);
+        assert_eq!(miner.manual, saved.manual);
+        assert_eq!(miner.lookup, saved.lookup);
+        assert!(miner.refresh_channels.contains_key(&10));
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
+async fn discovery_can_preempt_fallback_while_a_streamer_batch_is_stalled() {
+    let server = MockServer::start().await;
+    gql_mock(&server, |query| {
+        assert_eq!(query["operationName"], "DirectoryPage_Game");
+        json!({"data":{"game":{"streams":{"edges":[{"node":{
+            "id":"live","broadcaster":{"id":"30","login":"third","displayName":"Third"}
+        }}]}}}})
+    })
+    .await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = hybrid(&mut miner, &pool).await;
+    miner.replace_channels(vec![], Instant::now(), &pool);
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(20));
+    miner.spawn(JobKind::Streamers, std::future::pending());
+    miner.next_watch = Instant::now() + WATCH_INTERVAL;
+    miner.channels_dirty = true;
+    miner.schedule(&settings).await;
+    assert!(miner.busy.contains(&JobKind::Channels));
+    finish_job(&mut miner, &pool).await;
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(30));
+    assert!(miner.watch_source == Source::Drops);
+    miner.streamer_reads.cancel();
+    finish_job(&mut miner, &pool).await;
+    pool.close().await;
+}

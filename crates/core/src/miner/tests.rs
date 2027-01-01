@@ -18,6 +18,7 @@ use wiremock::{
 mod auto_claim;
 mod claims;
 mod cooldowns;
+mod hybrid;
 mod inventory;
 mod lifecycle;
 mod manual;
