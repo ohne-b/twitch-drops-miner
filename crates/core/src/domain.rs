@@ -13,6 +13,7 @@ pub const MAX_ESTIMATED_MINUTES: u32 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MiningPriority {
+    LatestStart(DateTime<Utc>, usize),
     Deadline(DateTime<Utc>, usize),
     Selected(usize),
     Automatic(DateTime<Utc>),
@@ -229,6 +230,14 @@ impl Drop {
     pub fn remaining_minutes(&self) -> u32 {
         self.required_minutes.saturating_sub(self.current_minutes())
     }
+
+    // Ranking only. Unconfirmed minutes never reduce the watch budget.
+    pub(crate) fn latest_start(&self, end: DateTime<Utc>) -> DateTime<Utc> {
+        let minutes = self.required_minutes.saturating_sub(self.confirmed_minutes);
+        end.checked_sub_signed(Duration::minutes(i64::from(minutes)))
+            .unwrap_or(DateTime::<Utc>::MIN_UTC)
+    }
+
     pub fn progress(&self) -> f64 {
         if self.required_minutes == 0 {
             0.0
@@ -499,12 +508,20 @@ impl Campaign {
         policy.watch_priorities(&self.drops, now, |drop| {
             let start = self.starts_at.max(drop.starts_at);
             let end = self.ends_at.min(drop.ends_at);
-            (start <= now
-                && now < end
-                && self.wanted_drop(drop, settings)
-                && (settings.mining_priority_mode == MiningPriorityMode::EndingSoonest
-                    || end - start <= Duration::hours(24)))
-            .then_some((MiningPriority::Deadline(end, position), end))
+            if start > now || now >= end || !self.wanted_drop(drop, settings) {
+                return None;
+            }
+            let rank = match settings.mining_priority_mode {
+                MiningPriorityMode::Smart => {
+                    MiningPriority::LatestStart(drop.latest_start(end), position)
+                }
+                MiningPriorityMode::EndingSoonest => MiningPriority::Deadline(end, position),
+                MiningPriorityMode::ShortEvents if end - start <= Duration::hours(24) => {
+                    MiningPriority::Deadline(end, position)
+                }
+                _ => return None,
+            };
+            Some((rank, end))
         })
     }
 
@@ -760,10 +777,11 @@ impl Campaign {
         target_ids.sort();
         target_ids.dedup();
         PriorityContext {
-            reason: if settings.mining_priority_mode == MiningPriorityMode::ShortEvents {
-                PriorityReason::ShortEvent
-            } else {
-                PriorityReason::EndingSoonest
+            reason: match settings.mining_priority_mode {
+                MiningPriorityMode::Smart => PriorityReason::Smart,
+                MiningPriorityMode::ShortEvents => PriorityReason::ShortEvent,
+                MiningPriorityMode::EndingSoonest => PriorityReason::EndingSoonest,
+                MiningPriorityMode::Manual => PriorityReason::SavedOrder,
             },
             deadline: Some(best.deadline),
             target_ids,
@@ -1345,6 +1363,77 @@ mod tests {
         assert_eq!(view.drops[0].confirmed_at, None);
         assert_eq!(view.drops[0].confirmed_minutes, 0);
         assert!(!view.finished);
+    }
+
+    #[test]
+    fn smart_priority_uses_spare_time_without_changing_deadlines_or_saved_order() {
+        let settings = selected()
+            .patched(&json!({"games_to_watch":["Rust","Other"],"mining_priority_mode":"smart"}))
+            .unwrap();
+        let mut first = campaign(vec![timed_drop("small", &[], 30)]);
+        first.ends_at = now() + Duration::hours(3);
+        let mut other = campaign(vec![raw_drop("large", &[])]);
+        other.id = "other".into();
+        other.game.id = 2;
+        other.game.name = "Other".into();
+        other.drops[0].required_minutes = 240;
+        other.drops[0].ends_at = now() + Duration::hours(5);
+        let queue = wanted_items(&[first.clone(), other.clone()], &settings, now());
+        assert_eq!(queue[0].game_name, "Other");
+        assert_eq!(queue[0].saved_rank, Some(2));
+        let context = &queue[0].campaigns[0].priority;
+        assert_eq!(context.reason, PriorityReason::Smart);
+        assert_eq!(context.deadline, Some(other.drops[0].ends_at));
+        assert_eq!(context.target_ids, ["large"]);
+        let rank = |campaign: &Campaign| campaign.mining_priority(&settings, now());
+        assert_eq!(
+            rank(&first),
+            MiningPriority::LatestStart(now() + Duration::minutes(150), 0)
+        );
+        other.drops[0].confirm(89, now());
+        other.drops[0].estimated_minutes = 2;
+        assert!(rank(&other) < rank(&first));
+        other.drops[0].confirm(90, now());
+        assert!(rank(&first) < rank(&other));
+        assert_eq!(settings.games_to_watch, ["Rust", "Other"]);
+    }
+
+    #[test]
+    fn smart_priority_propagates_through_parallel_branches_and_respects_earlier_expiry() {
+        let settings = selected()
+            .patched(&json!({"mining_priority_mode":"smart"}))
+            .unwrap();
+        let mut c = campaign(vec![
+            raw_drop("goal", &["left", "right"]),
+            timed_drop("left", &["root"], 10),
+            timed_drop("right", &["root"], 40),
+            timed_drop("root", &[], 30),
+        ]);
+        c.drops[0].ends_at = now() + Duration::hours(4);
+        let rank = |c: &Campaign| c.mining_priority(&settings, now());
+        // 240 minutes minus 60 for the goal, max(50, 20) and 30 for the root.
+        assert_eq!(
+            rank(&c),
+            MiningPriority::LatestStart(now() + Duration::minutes(100), 0)
+        );
+        assert_eq!(c.first_drop(&settings, now()).unwrap().id, "root");
+        assert_eq!(c.priority_context(&settings, now()).target_ids, ["goal"]);
+        c.drops[2].ends_at = now() + Duration::minutes(90);
+        assert_eq!(
+            rank(&c),
+            MiningPriority::LatestStart(now() + Duration::minutes(40), 0)
+        );
+        c.drops[2].mark_claimed(now());
+        assert_eq!(
+            rank(&c),
+            MiningPriority::LatestStart(now() + Duration::minutes(100), 0)
+        );
+        c.drops[0].required_minutes = u32::MAX;
+        c.drops[0].ends_at = DateTime::<Utc>::MIN_UTC + Duration::hours(2);
+        assert_eq!(
+            c.drops[0].latest_start(c.drops[0].ends_at),
+            DateTime::<Utc>::MIN_UTC
+        );
     }
 
     #[test]

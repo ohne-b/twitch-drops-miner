@@ -365,6 +365,7 @@ pub enum PriorityReason {
     SavedOrder,
     ShortEvent,
     EndingSoonest,
+    Smart,
     AutomaticReward,
     NotSelected,
 }

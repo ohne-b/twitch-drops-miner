@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn mining_priority_switches_preserve_reports_claim_reconciliation_and_manual_timers() {
-    for mode in ["short_events", "ending_soonest"] {
+    for mode in ["short_events", "ending_soonest", "smart"] {
         let server = MockServer::start().await;
         let (dir, mut miner, intent, mut pool) = miner(&server).await;
         let now = Utc::now();

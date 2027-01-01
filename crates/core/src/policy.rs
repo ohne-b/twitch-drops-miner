@@ -276,8 +276,8 @@ impl DropPolicy {
                 );
             }
         }
-        // Dependents come first here: propagate the earliest target deadline
-        // through shared prerequisites once, without recursion or per-target walks.
+        // Work backwards from each reward. The earliest latest start wins at a
+        // shared prerequisite, so parallel paths overlap and each cost is paid once.
         for id in self.prerequisite_order.iter().rev() {
             if let Some(priority) = priorities.get(id) {
                 let end = priority.deadline;
@@ -290,6 +290,9 @@ impl DropPolicy {
                     }
                     let end = end.min(drop.ends_at);
                     let rank = match rank {
+                        MiningPriority::LatestStart(at, position) => {
+                            MiningPriority::LatestStart(drop.latest_start(at.min(end)), position)
+                        }
                         MiningPriority::Deadline(at, position) => {
                             MiningPriority::Deadline(at.min(end), position)
                         }
