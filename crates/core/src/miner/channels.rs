@@ -148,11 +148,8 @@ impl Mining {
                 // Metadata refreshes must preserve both beacon acknowledgements and invalidations.
                 channel.beacon_url.clone_from(&current.beacon_url);
             } else if self.watching == Some(id) {
-                // A new broadcast on the same channel also starts a new watch context.
-                self.watch_started = Instant::now();
-                self.watch_progress = None;
-                self.last_progress = None;
-                self.poll_at = None;
+                // A missed offline/online pair can replace the broadcast in place.
+                self.reset_broadcast();
             }
         }
     }

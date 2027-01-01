@@ -364,17 +364,8 @@ impl Mining {
             |id| self.avoided.contains_key(&id),
         );
         if next != self.watching {
-            self.cancel_watch();
-            self.playback = None;
-            self.next_playback = Instant::now();
+            self.reset_broadcast();
             self.watching = next;
-            self.watch_started = Instant::now();
-            self.watch_progress = None;
-            self.watch_failures = 0;
-            self.next_watch = Instant::now();
-            self.poll_at = None;
-            self.last_progress = None;
-            self.claim_wait = None;
             self.publish = true;
             if !settings.mining_paused
                 && let Some(channel) = self.channels.iter().find(|c| Some(c.identity.id) == next)
@@ -391,6 +382,19 @@ impl Mining {
                 self.app.record_activity(event).await;
             }
         }
+    }
+
+    pub(super) fn reset_broadcast(&mut self) {
+        self.cancel_watch();
+        self.playback = None;
+        self.watch_started = Instant::now();
+        self.next_playback = self.watch_started;
+        self.next_watch = self.watch_started;
+        self.watch_progress = None;
+        self.watch_failures = 0;
+        self.poll_at = None;
+        self.last_progress = None;
+        self.claim_wait = None;
     }
 
     pub(super) fn cancel_watch(&self) {

@@ -405,3 +405,33 @@ async fn switching_modes_cancels_stalled_drops_reads_and_releases_the_watch_slot
     finish_job(&mut miner, &pool).await;
     pool.close().await;
 }
+
+#[tokio::test]
+async fn replacement_broadcast_cancels_the_old_beacon_and_resets_its_failures() {
+    let server = MockServer::start().await;
+    gql_mock(&server, live_stream).await;
+    let (_dir, mut miner, intent, mut pool) = miner(&server).await;
+    let settings = priorities();
+    save(&mut miner, &intent, &pool, &settings).await;
+    miner.schedule(&settings).await;
+    finish_job(&mut miner, &pool).await;
+    miner.reselect(&settings).await;
+    let previous = miner.watch_channel(&settings).unwrap().clone();
+    let started = Instant::now();
+    miner.spawn(JobKind::Watch, std::future::pending());
+    miner.watch_failures = 2;
+    miner.next_watch = started + WATCH_INTERVAL;
+    let mut replacement = previous.clone();
+    replacement.broadcast_id = Some("restarted".into());
+    miner.update_channels(vec![replacement], Instant::now());
+    miner.reselect(&settings).await;
+    finish_job(&mut miner, &pool).await;
+    assert!(!miner.accept_beacon(previous, started, Instant::now()));
+    assert_eq!(miner.watching, Some(20));
+    assert_eq!(miner.watch_failures, 0);
+    miner.schedule(&settings).await;
+    assert!(miner.busy.contains(&JobKind::Watch));
+    miner.cancel_watch();
+    finish_job(&mut miner, &pool).await;
+    pool.close().await;
+}
