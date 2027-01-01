@@ -1,16 +1,18 @@
 # Agent instructions
 
 This is the canonical repository harness. Read [CONTRIBUTING.md](CONTRIBUTING.md) before
-planning, editing, testing or reviewing. Its PR checklist is mandatory. The user removed
-the alternate agent instruction files; do not recreate copies or links.
+planning, editing, testing or reviewing. Its [review checklist](CONTRIBUTING.md#review-checklist) is mandatory.
+The user removed the alternate agent instruction files. Do not recreate copies or links.
 
 ## Workflow
 
-- Use focused conventional commits. When merging is authorized, use a merge commit with
-  a conventional subject and PR number (for example `feat(desktop): add native application (#123)`),
-  not the default merge message.
-- Use descriptive `feat/` or `fix/` branches, conventional commits and PRs against
-  `ohne-b/twitch-drops-miner:main`. Keep branches, commits and documentation free of assistant branding.
+- Prefer descriptive `feat/` or `fix/` branches. Use Conventional Commits for every commit
+  and PR title. Keep branches, commits and documentation free of assistant branding.
+- Address one problem per PR against `ohne-b/twitch-drops-miner:main`. Follow the
+  [PR template](.github/pull_request_template.md). For agent-assisted changes, name the
+  model and harness on the last line of the PR description.
+- When merging is authorized, use a merge commit with a conventional subject and PR number
+  (for example `feat(desktop): add native application (#123)`).
 - Preserve existing user changes, data, credentials, logs and backups. Ask before significant
   refactoring unless the current task already authorizes it. A full rewrite authorization
   covers its necessary cleanup. Never change a running deployment without authorization.
