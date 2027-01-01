@@ -363,8 +363,9 @@ impl Mining {
         self.channels.retain(|c| c.identity.id != id);
         self.channels.insert(0, resolved);
         self.channels.truncate(MAX_CHANNELS);
+        // A manual lookup supersedes older metadata. An acknowledgement for
+        // the same broadcast still owns the next watch interval.
         self.channel_events.insert(id, Instant::now());
-        self.beacon_events.insert(id, Instant::now());
         self.manual = Some(ManualSelection::new(id, duration));
         self.channels_dirty = true;
         None

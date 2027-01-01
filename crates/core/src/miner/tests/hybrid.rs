@@ -301,3 +301,36 @@ async fn last_streamer_going_offline_clears_the_watching_status() {
     drop(state);
     pool.close().await;
 }
+
+#[tokio::test]
+async fn manual_lookup_keeps_the_acknowledgement_of_the_same_fallback_broadcast() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = hybrid(&mut miner, &pool).await;
+    miner.event(Event::Offline(10)).await.unwrap();
+    miner.reselect(&settings).await;
+    let watching = miner.watch_channel(&settings).unwrap().clone();
+    let requested_at = Instant::now();
+    assert!(
+        miner
+            .finish_manual(Ok(Some(watching.clone())), Instant::now(), None)
+            .is_none()
+    );
+    miner.reselect(&settings).await;
+    let at = requested_at + WATCH_INTERVAL;
+    miner
+        .complete(
+            Job::Watch {
+                channel: Box::new(watching),
+                result: Ok(true),
+                requested_at,
+                at,
+            },
+            &pool,
+        )
+        .await
+        .unwrap();
+    assert_eq!(miner.next_watch, at + WATCH_INTERVAL);
+    assert!(miner.poll_at.is_none());
+    pool.close().await;
+}
