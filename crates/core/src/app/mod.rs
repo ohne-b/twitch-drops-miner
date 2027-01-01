@@ -6,7 +6,7 @@ pub mod state;
 
 use crate::{
     config::Settings,
-    dto::{SettingsView, Snapshot},
+    dto::{MiningState, MiningStatus, SettingsView, Snapshot},
     random_hex,
     store::{CampaignArchive, DataDirectory, History},
 };
@@ -342,6 +342,43 @@ impl Application {
             .map_err(|_| AppError::Unavailable)?;
         *self.settings.write().await = next.clone();
         let mut state = self.snapshot.write().await;
+        let previous = &state.settings.values;
+        let switching = previous.mining_mode != next.mining_mode;
+        let edited = next.watchtime() && previous.streamers_to_watch != next.streamers_to_watch;
+        if switching || edited {
+            // Publish the saved mode without showing a watch from the old selection
+            // while the worker is still processing the settings command.
+            if switching {
+                state.channels.clear();
+                state.current_drop = None;
+                state.manual_mode = Default::default();
+                state.wanted_items.clear();
+            } else {
+                state.channels.retain(|c| {
+                    next.streamers_to_watch
+                        .iter()
+                        .any(|s| s.id == c.id && s.login == c.login)
+                });
+            }
+            if switching
+                || state
+                    .mining
+                    .channel_id
+                    .is_some_and(|id| !state.channels.iter().any(|c| c.id == id))
+            {
+                state.status.clear();
+                state.mining = MiningStatus {
+                    state: if state.login.user_id.is_none() {
+                        MiningState::AccountRequired
+                    } else if next.mining_paused {
+                        MiningState::Paused
+                    } else {
+                        MiningState::Discovering
+                    },
+                    ..Default::default()
+                };
+            }
+        }
         state.settings.values = next;
         state.settings.revision = revision;
         state.settings.refresh_game_keys();
