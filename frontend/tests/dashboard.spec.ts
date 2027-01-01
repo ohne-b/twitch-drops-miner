@@ -99,6 +99,7 @@ for (const width of [1280, 320]) {
       'Default (manual order)',
       'Short events first',
       'Ending soonest',
+      'Smart',
     ]);
     await expect(control.locator('path')).toHaveAttribute('d', mdiPriorityHigh);
     const box = (await control.boundingBox())!;
@@ -125,6 +126,14 @@ for (const width of [1280, 320]) {
       .poll(async () => (await (await request.get('/api/settings')).json()).mining_priority_mode)
       .toBe('ending_soonest');
     await expect(priority).toHaveAccessibleDescription(/nearest reward deadlines/);
+    await priority.selectOption('smart');
+    await expect(priority).toHaveAccessibleDescription(/least time to spare/);
+    await expect
+      .poll(async () => (await (await request.get('/api/settings')).json()).mining_priority_mode)
+      .toBe('smart');
+    await page.reload();
+    await expect(priority).toHaveValue('smart');
+    expect(await rows.allTextContents()).toEqual(order);
     const after = await (await request.get('/api/settings')).json();
     expect(after.games_to_watch).toEqual(before.games_to_watch);
     expect(after.inventory_filters).toEqual(before.inventory_filters);
