@@ -1,0 +1,134 @@
+import { expect, test } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+import fixture from './fixture.json' with { type: 'json' };
+
+const headers = { 'X-TDM-Request': '1' };
+const northwind = { id: 1, login: 'northwind', name: 'Northwind' };
+const harbor = { id: 2, login: 'harbor', name: 'Harbor' };
+const pinecrest = { id: 3, login: 'pinecrest', name: 'Pinecrest' };
+
+test.beforeEach(async ({ request }) => {
+  expect((await request.post('/__test/reset', { headers, data: {} })).ok()).toBe(true);
+});
+
+for (const width of [1440, 320]) {
+  test(`Watchtime saves ranked live and offline streamers and preserves Drops at ${width}px`, async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.route('**/api/accounts/primary/channels/search', (route) => {
+      const { search } = route.request().postDataJSON();
+      const json = [northwind, harbor, pinecrest]
+        .filter((streamer) => streamer.login.startsWith(search))
+        .map((streamer) => ({
+          ...streamer,
+          avatar_url: null,
+          online: streamer !== pinecrest,
+          game: streamer !== pinecrest ? 'Rust' : null,
+        }));
+      return route.fulfill({ json });
+    });
+    await page.goto('/');
+    const mode = page.getByRole('group', { name: 'Mining mode' });
+    const drops = mode.getByRole('button', { name: 'Drops', exact: true });
+    const watchtime = mode.getByRole('button', { name: 'Watchtime', exact: true });
+    const add = page.getByRole('button', { name: 'Add streamer', exact: true });
+    const picker = page.getByRole('dialog', { name: 'Add streamer' });
+    const input = picker.getByRole('combobox');
+    const list = page.getByRole('list', { name: 'Streamer priorities' });
+    const watching = page.getByRole('region', { name: 'Now watching' }).getByRole('link');
+    const settings = async () => (await request.get('/api/settings')).json();
+    await expect(drops).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('button', { name: 'Watch harbor', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Return to Auto Mode' })).toBeVisible();
+    await watchtime.click();
+    await expect(watchtime).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByText('No streamers added yet.')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Up next' })).toHaveCount(0);
+    await expect(page.getByRole('progressbar')).toHaveCount(0);
+    await add.click();
+    await expect(input).toBeFocused();
+    await expect(picker.getByRole('spinbutton')).toHaveCount(0);
+    await input.fill('https://www.twitch.tv/pinecrest/');
+    await expect(picker.getByRole('option')).toContainText('Offline');
+    await input.press('Enter');
+    await expect(picker).toBeHidden();
+    await expect(page.getByText('Waiting for a streamer to go live')).toBeVisible();
+    await expect(page).toHaveTitle('Idle - Drops Miner');
+    for (const streamer of [northwind, harbor]) {
+      await add.click();
+      await input.fill(streamer.login.slice(0, 4));
+      const option = picker.getByRole('option').filter({ hasText: streamer.name });
+      if (streamer === northwind) {
+        await expect(option).toBeVisible();
+        await input.press('Enter');
+        await expect(picker.getByRole('alert')).toHaveText('Choose a streamer from the results.');
+        await expect(list.getByRole('listitem')).toHaveCount(1);
+      }
+      await option.click();
+      await expect(picker).toBeHidden();
+    }
+    await expect(watching).toHaveText('Northwind');
+    await expect(watching).toHaveAttribute('href', 'https://www.twitch.tv/northwind');
+    await expect
+      .poll(async () => (await settings()).streamers_to_watch)
+      .toEqual([pinecrest, northwind, harbor]);
+    await list.getByRole('button', { name: 'Reorder Harbor' }).press('ArrowUp');
+    await expect(watching).toHaveText('Harbor');
+    await expect(page).toHaveTitle('Watching Harbor - Drops Miner');
+    const pause = page.getByRole('button', { name: 'Pause mining', exact: true });
+    await expect(pause).toBeEnabled();
+    await page.reload();
+    await expect(watching).toHaveText('Harbor');
+    await expect(list.getByRole('listitem')).toContainText(['Pinecrest', 'Harbor', 'Northwind']);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      width,
+    );
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await pause.click();
+    await expect(page).toHaveTitle('Paused - Drops Miner');
+    await page.getByRole('button', { name: 'Resume mining', exact: true }).click();
+    await expect(watching).toHaveText('Harbor');
+    await list.getByRole('button', { name: 'Remove Harbor' }).click();
+    await expect(watching).toHaveText('Northwind');
+    await drops.click();
+    await expect(page.getByRole('heading', { name: 'Up next' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Return to Auto Mode' })).toHaveCount(0);
+    await expect(page).toHaveTitle('70% Rust - Drops Miner');
+    expect(await settings()).toMatchObject({
+      mining_mode: 'drops',
+      games_to_watch: fixture.settings.games_to_watch,
+      streamers_to_watch: [pinecrest, northwind],
+    });
+  });
+}
+
+test('dragged streamer priorities survive a save conflict and retry', async ({ page, request }) => {
+  const saved = async () => (await (await request.get('/api/settings')).json()).streamers_to_watch;
+  expect(
+    (
+      await request.post('/api/settings', {
+        headers,
+        data: { mining_mode: 'watchtime', streamers_to_watch: [northwind, harbor] },
+      })
+    ).ok(),
+  ).toBe(true);
+  await page.goto('/');
+  await expect(page).toHaveTitle('Watching Northwind - Drops Miner');
+  await page.route('**/api/accounts/primary/settings', (route) =>
+    route.fulfill({ status: 409, json: { detail: 'settings_conflict' } }),
+  );
+  const list = page.getByRole('list', { name: 'Streamer priorities' });
+  const handle = list.getByRole('button', { name: 'Reorder Northwind' });
+  await handle.dragTo(list.locator('[data-streamer="harbor"]'));
+  const retry = page.getByRole('button', { name: 'Try again', exact: true });
+  await expect(retry).toBeVisible();
+  await expect(list.getByRole('listitem')).toContainText(['Harbor', 'Northwind']);
+  await expect(page).toHaveTitle('Watching Northwind - Drops Miner');
+  expect(await saved()).toEqual([northwind, harbor]);
+  await page.unroute('**/api/accounts/primary/settings');
+  await retry.click();
+  await expect(page).toHaveTitle('Watching Harbor - Drops Miner');
+  expect(await saved()).toEqual([harbor, northwind]);
+});
