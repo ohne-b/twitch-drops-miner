@@ -164,6 +164,47 @@ for (const width of [1280, 320]) {
   });
 }
 
+for (const width of [1280, 320]) {
+  test(`reward targeting replaces and clears one star without changing games at ${width}px`, async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const settings = async () => (await request.get('/api/settings')).json();
+    const before = await settings();
+    await page.goto('/campaigns?campaign=campaign-1');
+    const jacket = page.getByRole('button', { name: 'Prioritize Explorer jacket' });
+    const companion = page.getByRole('button', { name: 'Prioritize Trail companion' });
+    await expect(jacket).toHaveAttribute('aria-pressed', 'false');
+    await jacket.press('Space');
+    await expect(jacket).toHaveAttribute('aria-pressed', 'true');
+    await companion.click();
+    await expect(jacket).toHaveAttribute('aria-pressed', 'false');
+    await expect(companion).toHaveAttribute('aria-pressed', 'true');
+    await expect
+      .poll(async () => (await settings()).reward_target)
+      .toEqual({
+        campaign_id: 'campaign-1',
+        drop_id: 'reward-2',
+      });
+    expect((await settings()).games_to_watch).toEqual(before.games_to_watch);
+    expect((await settings()).mining_priority_mode).toBe(before.mining_priority_mode);
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      width,
+    );
+    await page.goto('/');
+    const link = page.locator('#up-next-drop-campaign-1-reward-2');
+    await expect(link).toHaveAccessibleName(/Targeted reward/);
+    await link.click();
+    await expect(companion).toHaveAttribute('aria-pressed', 'true');
+    await companion.press('Enter');
+    await expect.poll(async () => (await settings()).reward_target).toBeNull();
+    await page.reload();
+    await expect(companion).toHaveAttribute('aria-pressed', 'false');
+  });
+}
+
 test('Campaigns explains insufficient time without hiding the reward', async ({
   page,
   request,
@@ -171,6 +212,7 @@ test('Campaigns explains insufficient time without hiding the reward', async ({
   const campaign = structuredClone(snapshot.campaigns[0]!);
   const drop = campaign.drops[0]!;
   drop.eligibility = 'insufficient_time';
+  drop.can_target = false;
   drop.is_skipped = true;
   drop.is_mineable = false;
   await request.post('/__test/event', {
@@ -181,6 +223,7 @@ test('Campaigns explains insufficient time without hiding the reward', async ({
   const detail = page.getByRole('complementary', { name: 'Campaign details' });
   await expect(detail.getByRole('heading', { name: drop.name, exact: true })).toBeVisible();
   await expect(detail.getByText('Skipped · Not enough time left')).toBeVisible();
+  await expect(detail.getByRole('button', { name: 'Prioritize Explorer jacket' })).toHaveCount(0);
 });
 
 test('mining priority retains rapid edits through conflicts, retry and reconnect', async ({
