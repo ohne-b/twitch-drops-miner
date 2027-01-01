@@ -301,13 +301,16 @@ async fn copying_preferences_preserves_target_pause_display_connection_and_claim
         .update_settings(
             json!({"games_to_watch":["Rust"],"auto_claim_drops":false,"inventory_list_view":true,
                 "progress_time_format":"hours_minutes", "show_progress_time":false,
-                "show_progress_countdown":true,"skip_insufficient_time":true}),
+                "show_progress_countdown":true,"skip_insufficient_time":true,
+                "mining_priority_mode":"smart","reward_target":{"campaign_id":"one","drop_id":"first"}}),
         )
         .await
         .unwrap();
     let second = manager.account(&id).await.unwrap();
     second
-        .update_settings(json!({"mining_paused":true}))
+        .update_settings(
+            json!({"mining_paused":true,"reward_target":{"campaign_id":"two","drop_id":"second"}}),
+        )
         .await
         .unwrap();
     let result = manager
@@ -323,6 +326,11 @@ async fn copying_preferences_preserves_target_pause_display_connection_and_claim
     assert_eq!(settings.games_to_watch, ["Rust"]);
     assert!(settings.mining_paused && settings.auto_claim_drops);
     assert!(settings.skip_insufficient_time);
+    assert_eq!(
+        settings.mining_priority_mode,
+        crate::config::MiningPriorityMode::Smart
+    );
+    assert_eq!(settings.reward_target.unwrap().drop_id, "second");
     assert!(!settings.inventory_list_view);
     assert!(settings.show_progress_time);
     assert!(!settings.show_progress_countdown);

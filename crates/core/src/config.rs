@@ -76,6 +76,22 @@ pub enum MiningPriorityMode {
     Manual,
     ShortEvents,
     EndingSoonest,
+    Smart,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RewardTarget {
+    pub campaign_id: String,
+    pub drop_id: String,
+}
+
+impl RewardTarget {
+    fn valid(&self) -> bool {
+        [&self.campaign_id, &self.drop_id].into_iter().all(|id| {
+            !id.trim().is_empty() && id.len() <= 1024 && !id.chars().any(char::is_control)
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -99,6 +115,7 @@ pub struct Settings {
     pub show_progress_countdown: bool,
     pub progress_time_format: ProgressTimeFormat,
     pub mining_priority_mode: MiningPriorityMode,
+    pub reward_target: Option<RewardTarget>,
     pub auto_mine_badges: bool,
     pub auto_mine_emotes: bool,
     pub drop_name_blacklist: Vec<String>,
@@ -123,6 +140,7 @@ impl Default for Settings {
             show_progress_countdown: false,
             progress_time_format: ProgressTimeFormat::Minutes,
             mining_priority_mode: MiningPriorityMode::Manual,
+            reward_target: None,
             auto_mine_badges: false,
             auto_mine_emotes: false,
             drop_name_blacklist: vec![],
@@ -163,6 +181,10 @@ impl Settings {
         self.proxy = self.proxy.trim().to_owned();
         if !(1..=6).contains(&self.connection_quality)
             || !(1..=1440).contains(&self.minimum_refresh_interval_minutes)
+            || self
+                .reward_target
+                .as_ref()
+                .is_some_and(|target| !target.valid())
             || self.games_to_watch.len() > 1000
             || self.drop_name_blacklist.len() > 1000
             || self
@@ -199,7 +221,7 @@ impl Settings {
         let updates = patch.as_object().ok_or(InvalidSettings)?;
         let mut current = serde_json::to_value(self).map_err(|_| InvalidSettings)?;
         for (key, value) in updates {
-            if value.is_null() || current.get(key).is_none() {
+            if current.get(key).is_none() || (value.is_null() && key != "reward_target") {
                 continue;
             }
             if matches!(key.as_str(), "inventory_filters" | "mining_benefits") {
@@ -361,13 +383,35 @@ mod tests {
     }
 
     #[test]
+    fn reward_target_is_optional_bounded_and_replaced_as_a_pair() {
+        let saved = Settings::from_saved(json!({"games_to_watch":["Rust"]})).unwrap();
+        assert!(saved.reward_target.is_none());
+        let target = json!({"campaign_id":"campaign", "drop_id":"reward"});
+        let updated = saved.patched(&json!({"reward_target":target})).unwrap();
+        let restored = Settings::from_saved(serde_json::to_value(&updated).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&restored.reward_target).unwrap(),
+            target
+        );
+        assert!(restored.patched(&json!({"reward_target":null})).unwrap() == saved);
+        for invalid in [
+            json!({"drop_id":"other"}),
+            json!({"campaign_id":" ", "drop_id":"other"}),
+            json!({"campaign_id":"first", "drop_id":"a".repeat(1025)}),
+            json!({"campaign_id":"first", "drop_id":"line\nbreak"}),
+        ] {
+            assert!(restored.patched(&json!({"reward_target":invalid})).is_err());
+        }
+    }
+
+    #[test]
     fn mining_priority_defaults_round_trips_and_rejects_unknown_modes() {
         let original = Settings::from_saved(json!({"games_to_watch":["Rust", "Other"]})).unwrap();
         assert_eq!(
             serde_json::to_value(&original).unwrap()["mining_priority_mode"],
             "manual"
         );
-        for mode in ["manual", "short_events", "ending_soonest"] {
+        for mode in ["manual", "short_events", "ending_soonest", "smart"] {
             let updated = original
                 .patched(&json!({"mining_priority_mode":mode}))
                 .unwrap();
