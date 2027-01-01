@@ -983,9 +983,10 @@ pub fn wanted_items(
     let mut campaigns: Vec<_> = campaigns
         .iter()
         .filter(|c| c.can_earn_within(settings, now, before))
+        .map(|c| (c.mining_priority(settings, now), c))
         .collect();
-    campaigns.sort_by_cached_key(|c| c.mining_priority(settings, now));
-    for campaign in campaigns {
+    campaigns.sort_by_key(|(rank, _)| *rank);
+    for (best, campaign) in campaigns {
         let policy = campaign.mining_policy_until(settings, now, before);
         let priorities = campaign.watch_priorities(settings, now, &policy);
         let mut ordered: Vec<_> = campaign
@@ -998,12 +999,18 @@ pub fn wanted_items(
                     && policy.mineable.contains(&d.id)
             })
             .collect();
-        ordered.sort_by_key(|d| {
-            let rank = priorities.get(&d.id).map(|priority| priority.rank);
+        ordered.sort_by_cached_key(|d| {
+            let Some(priority) = priorities.get(&d.id) else {
+                return (MiningPriority::Unavailable, false);
+            };
+            // A rank above the best currently earnable one belongs to a
+            // blocked branch. Keep it visible behind the active fallback.
+            if priority.rank < best {
+                return (MiningPriority::Unavailable, true);
+            }
             (
-                rank.unwrap_or(MiningPriority::Unavailable),
-                rank.is_some()
-                    && !campaign.drop_eligible(d, &policy, now, now + Duration::nanoseconds(1)),
+                priority.rank,
+                !campaign.drop_eligible(d, &policy, now, now + Duration::nanoseconds(1)),
             )
         });
         let drops: Vec<_> = ordered
@@ -1492,6 +1499,32 @@ mod tests {
             c.view(&settings, now()).priority.reason,
             PriorityReason::Target
         );
+    }
+
+    #[test]
+    fn reward_target_waiting_for_a_claim_keeps_the_ready_fallback_first() {
+        let mut c = campaign(vec![
+            timed_drop("earned", &[], 60),
+            raw_drop("goal", &["earned"]),
+            raw_drop("ready", &[]),
+        ]);
+        for mode in ["manual", "smart"] {
+            let settings = selected()
+                .patched(&json!({
+                    "mining_priority_mode": mode, "auto_claim_drops":false,
+                    "reward_target":{"campaign_id":"c","drop_id":"goal"}
+                }))
+                .unwrap();
+            let queue = wanted_items(std::slice::from_ref(&c), &settings, now());
+            let drops = &queue[0].campaigns[0].drops;
+            assert_eq!(c.first_drop(&settings, now()).unwrap().id, "ready");
+            assert_eq!(drops[0].id, "ready");
+            assert_eq!(drops[1].id, "goal");
+            c.drops[0].claimed = true;
+            let queue = wanted_items(std::slice::from_ref(&c), &settings, now());
+            assert_eq!(queue[0].campaigns[0].drops[0].id, "goal");
+            c.drops[0].claimed = false;
+        }
     }
 
     #[test]
