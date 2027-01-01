@@ -186,13 +186,21 @@ impl Mining {
                         .is_none_or(|due| *due > requested_at),
                 ),
             };
-            let Some(current) = current.iter().find(|c| c.identity.id == id) else {
-                continue;
-            };
+            let current = current.iter().find(|c| c.identity.id == id);
             if stale {
-                *channel = current.clone();
+                if let Some(current) = current {
+                    *channel = current.clone();
+                } else {
+                    // A saved-only broadcaster can go offline before the first
+                    // directory or manual lookup returns. Keep only its identity.
+                    *channel = Channel::offline(channel.identity.clone(), channel.acl_based);
+                    if let Some(due) = self.refresh_streamers.get(&id) {
+                        self.refresh_channels.insert(id, *due);
+                    }
+                }
                 continue;
             }
+            let Some(current) = current else { continue };
             if channel.online()
                 && self
                     .viewer_events

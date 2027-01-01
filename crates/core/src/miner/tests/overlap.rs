@@ -13,7 +13,10 @@ async fn saved_only_offline_event_fences_directory_and_manual_results() {
         assert_eq!(miner.watching, Some(10));
         assert!(miner.watch_source == Source::Streamers);
 
+        tokio::time::pause();
         let requested_at = Instant::now();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
         miner.event(Event::Offline(10)).await.unwrap();
         miner.reselect(&settings).await;
         if manual {
