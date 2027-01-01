@@ -71,13 +71,23 @@ impl Mining {
             let Some(index) = campaign.drops.iter().position(|drop| drop.id == id) else {
                 continue;
             };
-            let drop = &mut campaign.drops[index];
             if self
                 .unclaimed_inventory
                 .get(&id)
                 .is_none_or(|at| *at <= attempted_at)
             {
-                drop.mark_claimed(attempted_at);
+                campaign.drops[index].mark_claimed(attempted_at);
+            }
+            let drop = &campaign.drops[index];
+            // Waiting for this claim may have left the next reward without
+            // any channels in the last discovery pass.
+            if drop.claimed
+                && campaign
+                    .drops
+                    .iter()
+                    .any(|d| !d.claimed && d.prerequisites.contains(&id))
+            {
+                self.channels_dirty = true;
             }
             if announce {
                 let mut event = ActivityEvent::new(
@@ -89,8 +99,7 @@ impl Mining {
                 event.drop_id = Some(drop.id.clone());
                 event.campaign_id = Some(campaign.id.clone());
                 self.app.record_activity(event).await;
-                self.app
-                    .notify_claimed(self.client.user_id, campaign, &campaign.drops[index]);
+                self.app.notify_claimed(self.client.user_id, campaign, drop);
             }
             break;
         }

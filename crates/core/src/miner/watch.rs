@@ -1,4 +1,5 @@
 use super::*;
+use crate::{config::MiningPriorityMode, twitch::channels::MAX_CHANNELS};
 
 pub(super) struct WatchProgress {
     drop_id: String,
@@ -195,6 +196,7 @@ impl Mining {
                 return false;
             }
             let advanced = minutes > previous_report;
+            let previous_minutes = drop.confirmed_minutes;
             if !drop.progress_disputed {
                 drop.confirm(minutes, Utc::now());
             }
@@ -204,6 +206,15 @@ impl Mining {
             let completed = !drop.claimed
                 && drop.watch_reward()
                 && drop.confirmed_minutes >= drop.required_minutes;
+            // The new leader may have been trimmed from a full directory, or
+            // discovery may still be ranking streams using the old progress.
+            if drop.confirmed_minutes != previous_minutes
+                && (settings.mining_priority_mode == MiningPriorityMode::Smart
+                    || completed && settings.reward_target.is_some())
+                && (self.channels.len() == MAX_CHANNELS || self.busy.contains(&JobKind::Channels))
+            {
+                self.channels_dirty = true;
+            }
             let reported = self
                 .watching
                 .and_then(|channel| self.reported_drop(id, channel, settings));
