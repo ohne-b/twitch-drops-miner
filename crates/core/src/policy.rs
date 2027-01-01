@@ -177,9 +177,9 @@ impl DropPolicy {
             if drop.claimed || !result.mineable.insert(id.to_owned()) {
                 continue;
             }
-            // A watch-complete reward awaits claim reconciliation. Its old dependency
-            // chain cannot create new watch demand in the timing policy.
-            if skip_insufficient_time && drop.confirmed_minutes >= drop.required_minutes {
+            // A completed step waits for claim evidence. Earlier rewards can
+            // still qualify on their own or through another unfinished branch.
+            if window.is_some() && drop.confirmed_minutes >= drop.required_minutes {
                 continue;
             }
             useful.extend(drop.prerequisites.iter().map(String::as_str));

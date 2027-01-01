@@ -812,6 +812,11 @@ impl Campaign {
                     PriorityReason::SavedOrder
                 } else if policy.mineable.is_empty() {
                     PriorityReason::NotSelected
+                } else if priorities
+                    .values()
+                    .any(|priority| priority.rank == MiningPriority::Target)
+                {
+                    PriorityReason::Target
                 } else {
                     PriorityReason::AutomaticReward
                 },
@@ -1458,6 +1463,24 @@ mod tests {
         assert!(!c.view(&settings, now()).drops[2].can_target);
         assert!(!c.drops[2].claimed);
         assert!(settings.games_to_watch.is_empty());
+    }
+
+    #[test]
+    fn reward_target_waits_for_a_claim_without_reopening_earlier_steps() {
+        let c = campaign(vec![
+            raw_drop("first", &[]),
+            timed_drop("earned", &["first"], 60),
+            raw_drop("goal", &["earned"]),
+        ]);
+        let settings = Settings::default()
+            .patched(&json!({"reward_target":{"campaign_id":"c","drop_id":"goal"}}))
+            .unwrap();
+        assert!(!c.can_mine(&settings, now()));
+        assert!(c.needs_claim_refresh(now()));
+        assert_eq!(
+            c.view(&settings, now()).priority.reason,
+            PriorityReason::Target
+        );
     }
 
     #[test]
