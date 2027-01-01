@@ -128,8 +128,7 @@
             "minimum_refresh": "Inventory refresh interval (minutes)",
             "multiple_games_found": "Choose a game from the results.",
             "manual_game_warning": "Add \"{game}\" manually? Use the exact Twitch category name.",
-            "confirm_btn": "Confirm",
-            "remove_game": "Remove {game}"
+            "confirm_btn": "Confirm"
         },
         "wanted": {
             "none": "No wanted drops queued..."
@@ -279,9 +278,10 @@
             "autosave_help": "Changes save automatically.",
             "settings_invalid": "Enter a valid proxy URL and a whole refresh interval from 1 to 1440 minutes.",
             "settings_save_failed": "Changes could not be saved. Your edits are kept here.",
-            "reorder_help": "Drag a game by its handle. With the handle focused, use the up and down arrow keys to reorder. Escape cancels dragging.",
-            "reorder_game": "Reorder {game}",
-            "reordered_game": "{game}, position {position} of {total}.",
+            "reorder_help": "Drag an item by its handle. With the handle focused, use the up and down arrow keys to reorder. Escape cancels dragging.",
+            "reorder_item": "Reorder {item}",
+            "remove_item": "Remove {item}",
+            "reordered_item": "{item}, position {position} of {total}.",
             "game_priorities": "Game priorities",
             "no_game_priorities": "No games selected for mining.",
             "twitch_logout": "Log out of Twitch",

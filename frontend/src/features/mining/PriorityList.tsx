@@ -1,45 +1,55 @@
-import { useEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+  type RefObject,
+  type ReactNode,
+} from 'react';
 import { mdiClose } from '@mdi/js';
-import { moveGame } from '../../shared/lib/api';
+import { movePriority } from '../../shared/lib/api';
 import { useT } from '../../shared/lib/i18n';
-import type { Campaign, GameMetadata } from '../../shared/lib/types';
-import { Art, IconButton, Empty } from '../../shared/ui/index';
+import type { Streamer } from '../../shared/lib/types';
+import { IconButton, Empty } from '../../shared/ui/index';
 import { pageScrollElement } from '../../shared/ui/pageScroll';
 
-export function GamePriorities({
-  games,
-  campaigns,
-  metadata,
-  gameKeys,
+function itemName(item: string | Streamer) {
+  return typeof item === 'string' ? item : item.name;
+}
+
+export function PriorityList<T extends string | Streamer>({
+  items,
+  label,
+  empty,
   onChange,
   scrollContainer,
+  children,
 }: {
-  games: string[];
-  campaigns: Campaign[];
-  metadata: GameMetadata[];
-  gameKeys?: Record<string, string>;
-  onChange: (games: string[]) => void;
+  items: T[];
+  label: string;
+  empty: string;
+  onChange: (items: T[]) => void;
   scrollContainer: RefObject<HTMLElement | null>;
+  children: (item: T) => ReactNode;
 }) {
   const t = useT();
-  const gameKey = (name: string) => gameKeys?.[name] ?? name.toLowerCase();
   const list = useRef<HTMLDivElement>(null);
   const drag = useRef<{
-    game: string;
-    games: string[];
+    item: T;
+    items: T[];
     original: string;
     x: number;
     y: number;
     active: boolean;
   } | null>(null);
   const [preview, setPreview] = useState<{
-    game: string;
-    games: string[];
+    item: T;
+    items: T[];
     x: number;
     y: number;
   } | null>(null);
   const [announcement, setAnnouncement] = useState('');
-  const signature = JSON.stringify(games);
+  const signature = JSON.stringify(items);
   const cancel = () => {
     drag.current = null;
     setPreview(null);
@@ -56,11 +66,11 @@ export function GamePriorities({
     current.active = true;
     const target = document
       .elementFromPoint(event.clientX, event.clientY)
-      ?.closest<HTMLElement>('[data-game]');
+      ?.closest<HTMLElement>('[data-position]');
     if (target && list.current?.contains(target)) {
-      const from = current.games.indexOf(current.game);
-      const to = current.games.indexOf(target.dataset.game ?? '');
-      if (to !== -1 && to !== from) current.games = moveGame(current.games, from, to);
+      const from = current.items.indexOf(current.item);
+      const to = Number(target.dataset.position);
+      if (to !== from) current.items = movePriority(current.items, from, to);
     }
     const container = scrollContainer.current;
     const page = pageScrollElement();
@@ -78,7 +88,7 @@ export function GamePriorities({
     const scrollList =
       scrolling && (scrollBy < 0 ? bounds.top >= viewport.top : bounds.bottom <= viewport.bottom);
     if (scrollBy) (scrollList ? container : page).scrollBy(0, scrollBy);
-    setPreview({ game: current.game, games: current.games, x: event.clientX, y: event.clientY });
+    setPreview({ item: current.item, items: current.items, x: event.clientX, y: event.clientY });
   }
   return (
     <>
@@ -89,11 +99,11 @@ export function GamePriorities({
         ref={list}
         role="list"
         tabIndex={-1}
-        aria-label={t('game_priorities')}
+        aria-label={label}
         onPointerMove={move}
         onPointerUp={() => {
           const current = drag.current;
-          if (current?.active) onChange(current.games);
+          if (current?.active && current.original === signature) onChange(current.items);
           cancel();
         }}
         onPointerCancel={cancel}
@@ -102,19 +112,21 @@ export function GamePriorities({
           if (event.key === 'Escape') cancel();
         }}
       >
-        {(preview?.games ?? games).map((game, index) => (
+        {(preview?.items ?? items).map((item, index) => (
           <div
-            className={`row group ${preview?.game === game ? 'opacity-40' : ''}`}
-            data-game={game}
-            key={game}
+            className={`row group ${preview?.item === item ? 'opacity-40' : ''}`}
+            data-position={index}
+            data-game={typeof item === 'string' ? item : undefined}
+            data-streamer={typeof item === 'string' ? undefined : item.login}
+            key={typeof item === 'string' ? item : item.id}
             role="listitem"
           >
             <button
               type="button"
               className="drag-handle"
-              aria-label={t('reorder_game', { game })}
+              aria-label={t('reorder_item', { item: itemName(item) })}
               aria-describedby="priority-instructions"
-              title={t('reorder_game', { game })}
+              title={t('reorder_item', { item: itemName(item) })}
               onPointerDown={(event) => {
                 if (event.button !== 0 || !event.isPrimary) return;
                 event.preventDefault();
@@ -122,8 +134,8 @@ export function GamePriorities({
                 list.current?.focus({ preventScroll: true });
                 list.current?.setPointerCapture(event.pointerId);
                 drag.current = {
-                  game,
-                  games,
+                  item,
+                  items,
                   original: signature,
                   x: event.clientX,
                   y: event.clientY,
@@ -135,34 +147,30 @@ export function GamePriorities({
                 event.preventDefault();
                 const target = Math.max(
                   0,
-                  Math.min(games.length - 1, index + (event.key === 'ArrowUp' ? -1 : 1)),
+                  Math.min(items.length - 1, index + (event.key === 'ArrowUp' ? -1 : 1)),
                 );
-                onChange(moveGame(games, index, target));
+                onChange(movePriority(items, index, target));
                 setAnnouncement(
-                  t('reordered_game', { game, position: target + 1, total: games.length }),
+                  t('reordered_item', {
+                    item: itemName(item),
+                    position: target + 1,
+                    total: items.length,
+                  }),
                 );
               }}
             >
               <span aria-hidden="true" />
             </button>
-            <Art
-              url={
-                metadata.find((item) => gameKey(item.name) === gameKey(game))?.box_art_url ||
-                campaigns.find((campaign) => gameKey(campaign.game_name) === gameKey(game))
-                  ?.game_box_art_url
-              }
-              className="size-9"
-            />
-            <span className="min-w-0 flex-1 break-words text-[13px]">{game}</span>
+            {children(item)}
             <IconButton
               path={mdiClose}
-              label={t('gui.settings.remove_game', { game })}
-              onClick={() => onChange(games.filter((item) => item !== game))}
+              label={t('remove_item', { item: itemName(item) })}
+              onClick={() => onChange(items.filter((_, position) => position !== index))}
             />
           </div>
         ))}
-        {!games.length && <Empty title={t('no_game_priorities')} />}
       </div>
+      {!items.length && <Empty title={empty} />}
       <span className="sr-only" role="status">
         {announcement}
       </span>
@@ -172,7 +180,7 @@ export function GamePriorities({
           className="pointer-events-none fixed z-50 max-w-64 rounded border border-control bg-raised px-4 py-3 text-[13px] shadow-lg"
           style={{ left: preview.x + 12, top: preview.y - 12 }}
         >
-          {preview.game}
+          {itemName(preview.item)}
         </div>
       )}
     </>

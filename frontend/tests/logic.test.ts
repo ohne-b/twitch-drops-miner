@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fixture from './fixture.json' with { type: 'json' };
-import { safeUrl, moveGame } from '../src/shared/lib/api';
+import { safeUrl, movePriority } from '../src/shared/lib/api';
 import { matchesCampaign, campaignOrder } from '../src/features/campaigns/Campaigns';
 import { plainText, translator } from '../src/shared/lib/i18n';
 import { groupHistory, matchesHistory, historyOrder } from '../src/features/campaigns/History';
@@ -9,6 +9,7 @@ const snapshot: Snapshot = {
   ...(fixture as Snapshot),
   settings: {
     ...fixture.settings,
+    mining_mode: 'drops',
     mining_priority_mode: 'manual',
     progress_time_format: 'minutes',
   },
@@ -90,9 +91,9 @@ describe('boundary behavior', () => {
     expect(safeUrl('https://twitch.tv/test')).toBe('https://twitch.tv/test');
   });
   it('moves priorities without losing or duplicating games, rejecting invalid ranks', () => {
-    expect(moveGame(['A', 'B', 'C'], 0, 99)).toEqual(['B', 'C', 'A']);
-    expect(moveGame(['A', 'B'], 1, -99)).toEqual(['B', 'A']);
-    expect(moveGame(['A', 'B'], 0, 1.5)).toEqual(['A', 'B']);
+    expect(movePriority(['A', 'B', 'C'], 0, 99)).toEqual(['B', 'C', 'A']);
+    expect(movePriority(['A', 'B'], 1, -99)).toEqual(['B', 'A']);
+    expect(movePriority(['A', 'B'], 0, 1.5)).toEqual(['A', 'B']);
   });
   it('localizes with English fallback and preserves literal user text', () => {
     expect(translator({})('watch_channel', { channel: '<b>name</b>' })).toBe('Watch <b>name</b>');

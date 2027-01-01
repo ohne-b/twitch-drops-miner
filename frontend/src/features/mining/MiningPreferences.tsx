@@ -8,10 +8,10 @@ import type { Settings as SettingsData, GameMetadata } from '../../shared/lib/ty
 import { useAccountState } from '../../app/accounts';
 import { useMiner } from '../../app/MinerProvider';
 import { useT } from '../../shared/lib/i18n';
-import { GamePriorities } from './GamePriorities';
+import { PriorityList } from './PriorityList';
 import SearchPicker from '../../shared/ui/SearchPicker';
 import { lookupGames, useDirectorySearch } from './useDirectorySearch';
-import { Check, Field, HelpButton, IconButton, useConfirmation } from '../../shared/ui/index';
+import { Art, Check, Field, HelpButton, IconButton, useConfirmation } from '../../shared/ui/index';
 
 export default function MiningPreferences() {
   const { data, connected, autosave, request } = useMiner();
@@ -236,14 +236,30 @@ export default function MiningPreferences() {
                 className="panel scroll-list relative max-h-[440px] min-h-0 scroll-py-1 overflow-y-auto focus-visible:bg-field lg:max-h-none lg:flex-1 lg:overscroll-y-contain"
               >
                 <fieldset disabled={!connected}>
-                  <GamePriorities
-                    games={draft.games_to_watch}
-                    campaigns={data?.campaigns ?? []}
-                    metadata={draft.game_metadata ?? []}
-                    gameKeys={settings.game_keys}
+                  <PriorityList
+                    items={draft.games_to_watch}
+                    label={t('game_priorities')}
+                    empty={t('no_game_priorities')}
                     onChange={(games) => change('games_to_watch', games)}
                     scrollContainer={gameList}
-                  />
+                  >
+                    {(game) => (
+                      <>
+                        <Art
+                          url={
+                            draft.game_metadata?.find(
+                              (item) => gameKey(item.name) === gameKey(game),
+                            )?.box_art_url ||
+                            data?.campaigns.find(
+                              (campaign) => gameKey(campaign.game_name) === gameKey(game),
+                            )?.game_box_art_url
+                          }
+                          className="size-9"
+                        />
+                        <span className="min-w-0 flex-1 break-words text-[13px]">{game}</span>
+                      </>
+                    )}
+                  </PriorityList>
                 </fieldset>
               </div>
             </div>

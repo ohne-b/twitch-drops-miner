@@ -60,10 +60,12 @@ export interface Campaign {
   skipped_drops: number;
   drops: Drop[];
 }
-export interface ChannelSearchResult {
+export interface Streamer {
   id: number;
   login: string;
   name: string;
+}
+export interface ChannelSearchResult extends Streamer {
   avatar_url: string | null;
   online: boolean;
   game: string | null;
@@ -93,6 +95,8 @@ export interface Settings {
   game_metadata: GameMetadata[];
   revision?: string;
   games_to_watch: string[];
+  mining_mode: 'drops' | 'watchtime';
+  streamers_to_watch: Streamer[];
   mining_paused: boolean;
   auto_claim_drops: boolean;
   skip_insufficient_time: boolean;

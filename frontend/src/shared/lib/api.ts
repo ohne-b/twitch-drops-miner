@@ -50,11 +50,11 @@ export function safeUrl(value: string | undefined | null): string | undefined {
     return undefined;
   }
 }
-export function moveGame(games: string[], from: number, to: number): string[] {
-  if (!Number.isInteger(to) || !Number.isInteger(from) || from < 0 || from >= games.length)
-    return games;
-  const next = [...games];
-  const [game] = next.splice(from, 1);
-  if (game !== undefined) next.splice(Math.max(0, Math.min(next.length, to)), 0, game);
+export function movePriority<T>(items: T[], from: number, to: number): T[] {
+  if (!Number.isInteger(to) || !Number.isInteger(from) || from < 0 || from >= items.length)
+    return items;
+  const next = [...items];
+  const [item] = next.splice(from, 1);
+  if (item !== undefined) next.splice(Math.max(0, Math.min(next.length, to)), 0, item);
   return next;
 }
