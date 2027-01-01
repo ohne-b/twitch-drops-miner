@@ -191,6 +191,7 @@ impl Mining {
             .find_map(|c| c.drops.iter().position(|d| d.id == id).map(|i| (c, i)))
         {
             let now = Utc::now();
+            let previous_priority = truncated.then(|| campaign.mining_priority(settings, now));
             let was_ineligible =
                 settings.skip_insufficient_time && !campaign.can_mine(settings, now);
             let drop = &mut campaign.drops[index];
@@ -210,11 +211,12 @@ impl Mining {
             let completed = !drop.claimed
                 && drop.watch_reward()
                 && drop.confirmed_minutes >= drop.required_minutes;
-            // A skipped campaign may have been absent even from a short directory.
-            let rank_changed = settings.mining_priority_mode == MiningPriorityMode::Smart
-                || completed && settings.reward_target.is_some();
+            // Progress can promote an already eligible campaign, or make a
+            // skipped game eligible even if the directory was below capacity.
             if drop.confirmed_minutes != previous_minutes
-                && (truncated && rank_changed || was_ineligible && campaign.can_mine(settings, now))
+                && (previous_priority
+                    .is_some_and(|rank| rank != campaign.mining_priority(settings, now))
+                    || was_ineligible && campaign.can_mine(settings, now))
             {
                 self.channels_dirty = true;
             }

@@ -93,6 +93,34 @@ async fn reward_target_rediscovers_a_skipped_game_when_confirmed_progress_makes_
 }
 
 #[tokio::test]
+async fn reward_target_rediscovers_a_selected_campaign_when_only_its_star_was_skipped() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    add_other_game(&mut miner);
+    miner.channels.pop();
+    miner.channels.resize(
+        crate::twitch::channels::MAX_CHANNELS,
+        miner.channels[0].clone(),
+    );
+    let mut star = miner.campaigns[1].drops[0].clone();
+    star.id = "star".into();
+    star.ends_at = Utc::now() + chrono::Duration::minutes(40);
+    miner.campaigns[1].drops.push(star);
+    let settings = Settings::default()
+        .patched(&json!({
+            "games_to_watch":["Rust","Other"], "skip_insufficient_time":true,
+            "reward_target":{"campaign_id":"extra","drop_id":"star"}
+        }))
+        .unwrap();
+    assert!(miner.campaigns[1].can_mine(&settings, Utc::now()));
+    assert!(miner.confirm("star", 13, &settings));
+    assert!(!miner.channels_dirty);
+    assert!(miner.confirm("star", 30, &settings));
+    assert!(miner.channels_dirty);
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn reward_target_rediscovers_the_saved_queue_after_a_direct_claim() {
     let server = MockServer::start().await;
     let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
