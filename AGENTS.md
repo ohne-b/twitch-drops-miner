@@ -257,9 +257,10 @@ embed it and run without a build tool/runtime companion. Production builds never
   existing 199-channel limit. Check IDs on live resolution so a reassigned login cannot
   redirect a watch. Subscribe to saved channels including offline ones. Hybrid keeps
   separate live checks so streamer lookups never grant Drops eligibility or block discovery.
-  For matching IDs and logins, reconcile broadcast evidence by request time in either
-  completion order. Preserve newer offline events even before a first directory or
-  manual lookup returns. Recheck Drops eligibility when a saved check finds a new broadcast.
+  Match saved checks by ID and case-insensitive login so an obsolete login cannot hide a
+  renamed broadcaster. Order evidence by request time. Preserve newer offline events and
+  broadcast IDs through outstanding directory and manual lookups even after list edits.
+  Recheck Drops eligibility when a saved check finds a new broadcast.
   Deduplicate IDs and cap subscriptions and published rows at 199, keeping the active
   watch and ranked directory first. Check all saved identities even outside the topic limit.
   Resolve StreamInfo

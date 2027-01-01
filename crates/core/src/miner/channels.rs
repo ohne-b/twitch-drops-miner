@@ -1,6 +1,18 @@
 use super::*;
 use crate::twitch::channels::MAX_CHANNELS;
 
+pub(super) struct BroadcastCheck {
+    at: Instant,
+    broadcast_id: Option<String>,
+}
+
+fn broadcast_key(channel: &Channel) -> (u64, String) {
+    (
+        channel.identity.id,
+        channel.identity.login.to_ascii_lowercase(),
+    )
+}
+
 impl Mining {
     pub(super) fn matches_streamers(&self, settings: &Settings) -> bool {
         self.streamers
@@ -56,7 +68,6 @@ impl Mining {
                 .remove(&streamer.id)
                 .filter(|c| c.identity.login == streamer.login)
                 .unwrap_or_else(|| {
-                    self.broadcast_checks.remove(&streamer.id);
                     self.refresh_streamers.insert(streamer.id, Instant::now());
                     Channel::offline(streamer.clone(), false)
                 });
@@ -126,17 +137,26 @@ impl Mining {
     fn reconcile_subscriptions(&mut self, pool: &PubSub) {
         let mut ids: HashSet<_> = self.channels.iter().map(|c| c.identity.id).collect();
         self.refresh_channels.retain(|id, _| ids.contains(id));
-        let saved: HashSet<_> = self.streamers.iter().map(|c| c.identity.id).collect();
-        self.refresh_streamers.retain(|id, _| saved.contains(id));
-        self.broadcast_checks.retain(|id, _| saved.contains(id));
-        ids.extend(saved);
-        // Outstanding reads can still return a saved-only ID removed by a list edit.
-        // Keep its event timestamp until those reads have had a chance to see it.
+        let saved: HashMap<_, _> = self
+            .streamers
+            .iter()
+            .map(|c| (c.identity.id, c.identity.login.as_str()))
+            .collect();
+        self.refresh_streamers
+            .retain(|id, _| saved.contains_key(id));
+        ids.extend(saved.keys().copied());
+        // A pending directory or manual lookup can still return a removed
+        // identity. Preserve its last verified broadcast as well as PubSub events.
         if ![JobKind::Channels, JobKind::Manual, JobKind::Update]
             .iter()
             .any(|kind| self.busy.contains(kind))
         {
             self.channel_events.retain(|id, _| ids.contains(id));
+            self.broadcast_checks.retain(|(id, login), _| {
+                saved
+                    .get(id)
+                    .is_some_and(|saved| saved.eq_ignore_ascii_case(login))
+            });
         }
         self.beacon_events.retain(|id, _| ids.contains(id));
         self.viewer_events.retain(|id, _| ids.contains(id));
@@ -201,16 +221,23 @@ impl Mining {
                 if let Some(current) = current {
                     *channel = current.clone();
                 } else {
-                    // A saved-only broadcaster can go offline before the first
-                    // directory or manual lookup returns. Keep only its identity.
+                    // Never promote a stale first lookup. If the newer check
+                    // saw a replacement, request its full Drops metadata.
+                    let replacement = self
+                        .broadcast_checks
+                        .get(&broadcast_key(channel))
+                        .is_some_and(|check| {
+                            check.broadcast_id.is_some()
+                                && check.at > requested_at
+                                && self
+                                    .channel_events
+                                    .get(&id)
+                                    .is_none_or(|event| *event <= check.at)
+                        });
                     *channel = Channel::offline(channel.identity.clone(), channel.acl_based);
                     if let Some(due) = self.refresh_streamers.get(&id) {
                         self.refresh_channels.insert(id, *due);
-                    } else if self
-                        .streamers
-                        .iter()
-                        .any(|c| c.identity.id == id && c.online())
-                    {
+                    } else if replacement {
                         self.refresh_channels.insert(id, Instant::now());
                     }
                 }
@@ -241,6 +268,9 @@ impl Mining {
     // A broadcast can occur in both lists. Order evidence by request time,
     // allowing older Drops metadata only for the same verified broadcast.
     fn reconcile_broadcast(&mut self, incoming: &Channel, source: Source, at: Instant) -> bool {
+        if self.streamers.is_empty() && self.broadcast_checks.is_empty() {
+            return true;
+        }
         let id = incoming.identity.id;
         let same_identity = |c: &&mut Channel| {
             c.identity.id == id
@@ -248,17 +278,22 @@ impl Mining {
                     .login
                     .eq_ignore_ascii_case(&incoming.identity.login)
         };
+        let key = broadcast_key(incoming);
+        if let Some(newer) = self.broadcast_checks.get(&key)
+            && newer.at > at
+        {
+            return source == Source::Drops && newer.broadcast_id == incoming.broadcast_id;
+        }
         let Some(saved) = self.streamers.iter_mut().find(same_identity) else {
             return true;
         };
-        if self
-            .broadcast_checks
-            .get(&id)
-            .is_some_and(|newer| *newer > at)
-        {
-            return source == Source::Drops && saved.broadcast_id == incoming.broadcast_id;
-        }
-        self.broadcast_checks.insert(id, at);
+        self.broadcast_checks.insert(
+            key,
+            BroadcastCheck {
+                at,
+                broadcast_id: incoming.broadcast_id.clone(),
+            },
+        );
         match source {
             Source::Drops => {
                 if saved.broadcast_id != incoming.broadcast_id {
@@ -269,12 +304,6 @@ impl Mining {
                 }
             }
             Source::Streamers => {
-                if !incoming.online() {
-                    self.channel_events
-                        .entry(id)
-                        .and_modify(|seen| *seen = (*seen).max(at))
-                        .or_insert(at);
-                }
                 if let Some(listed) = self.channels.iter_mut().find(same_identity)
                     && listed.broadcast_id != incoming.broadcast_id
                 {

@@ -170,7 +170,7 @@ struct Mining {
     next_retry: Instant,
     refresh_channels: HashMap<u64, Instant>,
     channel_events: HashMap<u64, Instant>,
-    broadcast_checks: HashMap<u64, Instant>,
+    broadcast_checks: HashMap<(u64, String), channels::BroadcastCheck>,
     beacon_events: HashMap<u64, Instant>,
     viewer_events: HashMap<u64, Instant>,
     notifications: HashSet<String>,
