@@ -1512,6 +1512,31 @@ mod tests {
     }
 
     #[test]
+    fn reward_target_checks_the_watch_budget_before_replacing_another_star() {
+        let settings = Settings::default()
+            .patched(&json!({
+                "skip_insufficient_time":true,
+                "reward_target":{"campaign_id":"other","drop_id":"current"}
+            }))
+            .unwrap();
+        let mut c = campaign(vec![
+            timed_drop("parent", &[], 0),
+            timed_drop("goal", &["parent"], 0),
+        ]);
+        c.ends_at = now() + Duration::minutes(119);
+        let view = c.view(&settings, now());
+        assert!(view.drops[0].can_target);
+        assert!(!view.drops[1].can_target);
+        assert_eq!(view.drops[1].eligibility, Eligibility::InsufficientTime);
+        assert!(
+            !c.mining_policy(&settings, now() + Duration::minutes(4))
+                .needs_time_refresh
+        );
+        c.ends_at += Duration::minutes(1);
+        assert!(c.view(&settings, now()).drops[1].can_target);
+    }
+
+    #[test]
     fn reward_target_respects_identity_windows_ignores_and_insufficient_time() {
         let settings = Settings::default()
             .patched(&json!({

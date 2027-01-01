@@ -165,10 +165,7 @@ impl DropPolicy {
             })
             .map(|d| d.id.as_str())
             .collect();
-        if skip_insufficient_time
-            && let Some((campaign, now)) = window
-            && !useful.is_empty()
-        {
+        if skip_insufficient_time && let Some((campaign, now)) = window {
             result.check_time(campaign, now, &by_id, &useful);
             useful.retain(|id| !result.insufficient_time.contains(*id));
         }
@@ -232,19 +229,24 @@ impl DropPolicy {
                     .checked_add_signed(Duration::minutes(i64::from(minutes)))
                     .filter(|time| *time <= end)
             };
+            // Prospective stars need the same budget check as existing targets.
+            let checked = finish(checked, evidence.is_some());
+            if checked.is_none() {
+                self.insufficient_time.insert(id.clone());
+            }
             finishes.insert(
                 id.as_str(),
                 Finish {
-                    checked: finish(checked, evidence.is_some()),
+                    checked,
                     current: finish(current, known),
                     renew,
                 },
             );
         }
+        // Only refresh inventory for rewards the account is trying to earn.
         for &id in targets {
             if let Some(finish) = finishes.get(id) {
                 if finish.checked.is_none() {
-                    self.insufficient_time.insert(id.to_owned());
                     self.needs_time_refresh |= finish.renew;
                 } else if finish.current.is_none() {
                     self.needs_time_refresh = true;
