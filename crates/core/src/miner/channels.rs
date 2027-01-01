@@ -57,6 +57,13 @@ impl Mining {
         self.publish = true;
     }
 
+    // A full directory may have dropped the new leader. In-flight discovery
+    // still ranks streams using the campaign snapshot from before the change.
+    pub(super) fn discovery_may_be_truncated(&self) -> bool {
+        self.mode == MiningMode::Drops
+            && (self.channels.len() >= MAX_CHANNELS || self.busy.contains(&JobKind::Channels))
+    }
+
     pub(super) fn subscribe_channels(&self, pool: &PubSub) {
         let ids: Vec<_> = self
             .channels
@@ -152,6 +159,9 @@ impl Mining {
             } else if self.watching == Some(id) {
                 // A missed offline/online pair can replace the broadcast in place.
                 self.reset_broadcast();
+                if channel.online() {
+                    self.next_watch = self.watch_started;
+                }
             }
         }
     }

@@ -1111,7 +1111,7 @@ mod tests {
             select_channel(&streams, &campaigns, &manual, now, Some(10), None),
             Some(10)
         );
-        for mode in ["short_events", "ending_soonest"] {
+        for mode in ["short_events", "ending_soonest", "smart"] {
             let settings = manual
                 .patched(&json!({"mining_priority_mode":mode}))
                 .unwrap();

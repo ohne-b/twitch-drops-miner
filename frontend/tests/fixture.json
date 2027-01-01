@@ -65,6 +65,7 @@
           "can_claim": false,
           "is_ignored": false,
           "is_mineable": true,
+          "can_target": true,
           "is_skipped": false,
           "benefits": [
             {
@@ -89,6 +90,7 @@
           "can_claim": false,
           "is_ignored": false,
           "is_mineable": true,
+          "can_target": true,
           "is_skipped": false,
           "benefits": [
             {
@@ -127,6 +129,7 @@
     "games_to_watch": ["Rust", "Sea of Thieves"],
     "auto_mine_badges": false,
     "mining_priority_mode": "manual",
+    "reward_target": null,
     "auto_mine_emotes": false,
     "games_available": ["Rust", "Sea of Thieves", "The Elder Scrolls Online"],
     "drop_name_blacklist": [],

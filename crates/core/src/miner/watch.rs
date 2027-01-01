@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::MiningPriorityMode;
 
 pub(super) struct WatchProgress {
     drop_id: String,
@@ -192,20 +193,27 @@ impl Mining {
         let eligible = self
             .watching
             .is_some_and(|channel| self.progress_eligible(id, channel, settings));
-        if let Some(drop) = self
+        let truncated = self.discovery_may_be_truncated();
+        if let Some((campaign, index)) = self
             .campaigns
             .iter_mut()
-            .flat_map(|c| &mut c.drops)
-            .find(|d| d.id == id)
+            .find_map(|c| c.drops.iter().position(|d| d.id == id).map(|i| (c, i)))
         {
+            let now = Utc::now();
+            let previous_priority = truncated.then(|| campaign.mining_priority(settings, now));
+            let stalled = campaign.drops[index].estimated_minutes >= MAX_ESTIMATED_MINUTES;
+            let was_ineligible =
+                (stalled || settings.skip_insufficient_time) && !campaign.can_mine(settings, now);
+            let drop = &mut campaign.drops[index];
             // Delayed progress cannot undo confirmed completion or restore an old card.
             let previous_report = drop.reported_minutes.unwrap_or(drop.confirmed_minutes);
             if minutes < previous_report.max(drop.confirmed_minutes) {
                 return false;
             }
             let advanced = minutes > previous_report;
+            let previous_minutes = drop.confirmed_minutes;
             if !drop.progress_disputed {
-                drop.confirm(minutes, Utc::now());
+                drop.confirm(minutes, now);
             }
             drop.reported_minutes = (!drop.claimed).then_some(minutes.min(drop.required_minutes));
             drop.estimated_minutes = 0;
@@ -213,6 +221,15 @@ impl Mining {
             let completed = !drop.claimed
                 && drop.watch_reward()
                 && drop.confirmed_minutes >= drop.required_minutes;
+            // Even unchanged minutes clear a stalled estimate. Discovery may
+            // have omitted the game entirely while it was ineligible.
+            if (stalled || drop.confirmed_minutes != previous_minutes)
+                && (previous_priority
+                    .is_some_and(|rank| rank != campaign.mining_priority(settings, now))
+                    || was_ineligible && campaign.can_mine(settings, now))
+            {
+                self.channels_dirty = true;
+            }
             let reported = self
                 .watching
                 .and_then(|channel| self.reported_drop(id, channel, settings));
@@ -366,6 +383,14 @@ impl Mining {
         if next != self.watching {
             self.reset_broadcast();
             self.watching = next;
+            // Confirmations can alternate the Smart leader every minute. Only
+            // automatic Drops switches should keep that interval.
+            if settings.watchtime()
+                || self.manual.is_some()
+                || settings.mining_priority_mode != MiningPriorityMode::Smart
+            {
+                self.next_watch = self.watch_started;
+            }
             self.publish = true;
             if !settings.mining_paused
                 && let Some(channel) = self.channels.iter().find(|c| Some(c.identity.id) == next)
@@ -389,7 +414,6 @@ impl Mining {
         self.playback = None;
         self.watch_started = Instant::now();
         self.next_playback = self.watch_started;
-        self.next_watch = self.watch_started;
         self.watch_progress = None;
         self.watch_failures = 0;
         self.poll_at = None;

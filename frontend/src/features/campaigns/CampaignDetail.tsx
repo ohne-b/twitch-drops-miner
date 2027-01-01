@@ -1,7 +1,7 @@
 import { pageScrollElement } from '../../shared/ui/pageScroll';
 import { useEffect, useRef } from 'react';
 import { Icon } from '@mdi/react';
-import { mdiClose, mdiOpenInNew, mdiReload } from '@mdi/js';
+import { mdiClose, mdiOpenInNew, mdiReload, mdiStar, mdiStarOutline } from '@mdi/js';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { useMiner } from '../../app/MinerProvider';
 import type { Campaign } from '../../shared/lib/types';
@@ -28,7 +28,8 @@ export function CampaignDetail({
 }) {
   const campaign = historyOnly ? undefined : liveCampaign;
   const priority = campaign && !campaign.finished && !campaign.expired ? campaign.priority : null;
-  const { data, connected } = useMiner();
+  const { data, connected, autosave } = useMiner();
+  const target = autosave.draft?.reward_target;
   const mining =
     connected &&
     data?.login.user_id &&
@@ -199,6 +200,7 @@ export function CampaignDetail({
             </div>
             <div className="divide-y divide-divider">
               {campaign.drops.map((drop) => {
+                const targeted = target?.campaign_id === campaign.id && target.drop_id === drop.id;
                 const claim = history?.entries.find((entry) => entry.id === drop.id);
                 const benefits = drop.benefits.filter((benefit) => benefit.name !== drop.name);
                 const eligibility = drop.is_claimed ? 'claimed' : (drop.eligibility ?? 'unknown');
@@ -232,6 +234,26 @@ export function CampaignDetail({
                           </p>
                         )}
                       </div>
+                      {!campaign.expired &&
+                        !drop.is_claimed &&
+                        eligibility !== 'expired' &&
+                        (drop.confirmed_minutes ?? 0) < drop.required_minutes &&
+                        (drop.can_target || targeted) && (
+                          <IconButton
+                            path={targeted ? mdiStar : mdiStarOutline}
+                            label={t('target_reward', { reward: drop.name })}
+                            title={t(targeted ? 'clear_reward_target' : 'target_reward_help')}
+                            aria-pressed={targeted}
+                            className="aria-pressed:text-accent"
+                            disabled={!connected || !data?.login.user_id}
+                            onClick={() =>
+                              autosave.change(
+                                'reward_target',
+                                targeted ? null : { campaign_id: campaign.id, drop_id: drop.id },
+                              )
+                            }
+                          />
+                        )}
                     </div>
                     {!!benefits.length && (
                       <p className="muted mt-3">

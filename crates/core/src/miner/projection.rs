@@ -37,13 +37,21 @@ impl Mining {
             })
     }
 
+    fn has_mining_selection(&self, settings: &Settings, now: DateTime<Utc>) -> bool {
+        settings.has_mining_selection()
+            || self
+                .campaigns
+                .iter()
+                .any(|c| c.has_pending_target(settings, now))
+    }
+
     pub(super) async fn idle_status(&self, settings: &Settings) {
         if settings.mining_paused {
             self.app.status(message("status.paused", &[])).await;
             return;
         }
         let now = Utc::now();
-        let key = if !settings.has_mining_selection() {
+        let key = if !self.has_mining_selection(settings, now) {
             "status.no_selection"
         } else if !self
             .campaigns
@@ -271,7 +279,7 @@ impl Mining {
             .any(|campaign| campaign.needs_claim_refresh(now))
         {
             MiningState::AwaitingClaim
-        } else if !settings.has_mining_selection() {
+        } else if !self.has_mining_selection(settings, now) {
             MiningState::NoSelection
         } else if self.watching.is_some() {
             MiningState::AwaitingProgress
