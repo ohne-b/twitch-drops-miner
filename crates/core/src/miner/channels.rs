@@ -130,7 +130,14 @@ impl Mining {
         self.refresh_streamers.retain(|id, _| saved.contains(id));
         self.broadcast_checks.retain(|id, _| saved.contains(id));
         ids.extend(saved);
-        self.channel_events.retain(|id, _| ids.contains(id));
+        // Outstanding reads can still return a saved-only ID removed by a list edit.
+        // Keep its event timestamp until those reads have had a chance to see it.
+        if ![JobKind::Channels, JobKind::Manual, JobKind::Update]
+            .iter()
+            .any(|kind| self.busy.contains(kind))
+        {
+            self.channel_events.retain(|id, _| ids.contains(id));
+        }
         self.beacon_events.retain(|id, _| ids.contains(id));
         self.viewer_events.retain(|id, _| ids.contains(id));
         self.subscribe_channels(pool);
@@ -235,8 +242,12 @@ impl Mining {
     // allowing older Drops metadata only for the same verified broadcast.
     fn reconcile_broadcast(&mut self, incoming: &Channel, source: Source, at: Instant) -> bool {
         let id = incoming.identity.id;
-        let same_identity =
-            |c: &&mut Channel| c.identity.id == id && c.identity.login == incoming.identity.login;
+        let same_identity = |c: &&mut Channel| {
+            c.identity.id == id
+                && c.identity
+                    .login
+                    .eq_ignore_ascii_case(&incoming.identity.login)
+        };
         let Some(saved) = self.streamers.iter_mut().find(same_identity) else {
             return true;
         };
@@ -258,13 +269,23 @@ impl Mining {
                 }
             }
             Source::Streamers => {
+                if !incoming.online() {
+                    self.channel_events
+                        .entry(id)
+                        .and_modify(|seen| *seen = (*seen).max(at))
+                        .or_insert(at);
+                }
                 if let Some(listed) = self.channels.iter_mut().find(same_identity)
                     && listed.broadcast_id != incoming.broadcast_id
                 {
                     // A StreamInfo-only answer cannot certify Drops eligibility.
                     *listed = Channel::offline(listed.identity.clone(), listed.acl_based);
                     if incoming.online() {
-                        self.refresh_channels.entry(id).or_insert(at);
+                        // An older in-flight update must not consume this refresh.
+                        self.refresh_channels
+                            .entry(id)
+                            .and_modify(|due| *due = (*due).max(at))
+                            .or_insert(at);
                     }
                 }
             }
@@ -338,7 +359,7 @@ impl Mining {
             self.manual_pending = None;
             self.manual_error = error.map(|key| message(key, &[]));
             self.publish = true;
-            self.subscribe_channels(pool);
+            self.reconcile_subscriptions(pool);
         }
         Ok(())
     }

@@ -89,3 +89,87 @@ async fn newest_broadcast_evidence_wins_in_both_completion_orders() {
         }
     }
 }
+
+#[tokio::test]
+async fn replacement_keeps_a_fresh_eligibility_check_after_a_late_update() {
+    for saved_first in [false, true] {
+        let server = MockServer::start().await;
+        let (_dir, mut miner, _, mut pool) = miner(&server).await;
+        let settings = hybrid(&mut miner, &pool).await;
+        miner.manual = Some(ManualSelection::new(10, None));
+        let earlier = Instant::now();
+        let later = earlier + Duration::from_millis(1);
+        miner.refresh_channels.insert(10, earlier);
+        miner.refresh_streamers.insert(10, earlier);
+        let mut replacement = miner.streamers[1].clone();
+        replacement.broadcast_id = Some("new-live".into());
+        let update = Job::Update {
+            requested_at: earlier,
+            result: Ok(miner.channels.clone()),
+        };
+        let saved = Job::Streamers {
+            ids: vec![10],
+            requested_at: later,
+            result: Ok(vec![replacement.clone()]),
+        };
+        let jobs = if saved_first {
+            [saved, update]
+        } else {
+            [update, saved]
+        };
+        for job in jobs {
+            miner.complete(job, &pool).await.unwrap();
+            miner.reselect(&settings).await;
+        }
+        assert!(miner.watching.is_none());
+        assert!(
+            miner
+                .refresh_channels
+                .get(&10)
+                .is_some_and(|due| *due >= later)
+        );
+        miner.update_channels(vec![replacement], later, Source::Drops);
+        miner.reselect(&settings).await;
+        assert_eq!(miner.watching, Some(10));
+        assert!(miner.refresh_channels.is_empty());
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
+async fn removing_a_saved_identity_does_not_forget_offline_evidence_during_lookup() {
+    for manual in [false, true] {
+        let server = MockServer::start().await;
+        let (_dir, mut miner, intent, mut pool) = miner(&server).await;
+        let mut settings = hybrid(&mut miner, &pool).await;
+        let old = miner.channels[0].clone();
+        miner.replace_channels(vec![], Instant::now(), &pool);
+        let requested_at = Instant::now();
+        if manual {
+            intent.send_modify(|v| v.select(WatchTarget::Login("streamer".into(), None)));
+            let revision = intent.borrow().manual_revision;
+            miner.spawn(JobKind::Manual, async move {
+                Job::Manual {
+                    revision,
+                    requested_at,
+                    result: Box::new(Ok(Some(old))),
+                }
+            });
+        } else {
+            miner.spawn(JobKind::Channels, async move {
+                Job::Channels {
+                    requested_at,
+                    result: Ok(vec![old]),
+                }
+            });
+        }
+        miner.event(Event::Offline(10)).await.unwrap();
+        settings.streamers_to_watch.clear();
+        miner.sync_channel_source(&settings, &pool);
+        finish_job(&mut miner, &pool).await;
+        miner.reselect(&settings).await;
+        assert_eq!(miner.manual.is_some(), manual);
+        assert!(miner.watching.is_none(), "manual={manual}");
+        pool.close().await;
+    }
+}
