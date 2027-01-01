@@ -235,19 +235,30 @@ embed it and run without a build tool/runtime companion. Production builds never
 
 ## Mining contracts
 
-- Each account saves `mining_mode` (default `drops`) and `streamers_to_watch` independently
-  of game and reward preferences. Smart priority and starred rewards affect only Drops.
+- Each account saves `mining_mode` and `streamers_to_watch` independently of game and
+  reward preferences. Default new profiles and missing modes to `hybrid`. Preserve
+  explicit `drops` and `watchtime` choices and both ordered lists.
+  Hybrid uses the normal Drops policy, including Smart priority, starred rewards
+  and manual selection. An offline manual selection still waits. With no eligible
+  live Drops channel, use the saved Watchtime order and return to Drops as soon as
+  a live match is known. Keep Up next, inventory, claims and discovery running.
+  A change of role on the same broadcast fences old progress polls and clears
+  progress and claim waits without sending another beacon early.
   In `watchtime`, watch one live saved streamer at a time,
   in list order, regardless of inventory, game or Drops support. Switch as soon as a higher
   priority goes live, subject to normal failed-stream cooldowns. Wait if none are live.
-  Entering Watchtime ends pending and active manual selections. Returning to Drops restores
-  game-based discovery. Carry an in-memory mode revision through saves, manual commands,
+  Changing the saved mode ends pending and active manual selections. Returning to Drops
+  or Hybrid restores game-based discovery. Carry an in-memory mode revision through saves, manual commands,
   publication and network renewal so even a coalesced round trip ends prior selections.
-  Cancel obsolete channel reads and progress polls on mode or
-  Watchtime list changes. Discard late results, preserving accepted claims.
+  Cancel obsolete channel reads and progress polls on mode changes. Saved-list edits
+  cancel only saved streamer reads. Discard late results, preserving accepted claims.
 - Save only bounded, unique Twitch IDs, logins and display names from search, up to the
   existing 199-channel limit. Check IDs on live resolution so a reassigned login cannot
-  redirect a watch. Subscribe to saved channels including offline ones. Resolve StreamInfo
+  redirect a watch. Subscribe to saved channels including offline ones. Hybrid keeps
+  separate live checks so streamer lookups never replace Drops metadata or block discovery.
+  Deduplicate IDs and cap subscriptions and published rows at 199, keeping the active
+  watch and ranked directory first. Check all saved identities even outside the topic limit.
+  Resolve StreamInfo
   in batches of 20 with a 30-second timeout. Recheck every five minutes even if inventory
   fails. Keep live broadcasts through metadata changes. Process the oldest due checks
   first, retry unresolved rows independently and propagate authentication failures.
@@ -777,9 +788,12 @@ embed it and run without a build tool/runtime companion. Production builds never
   worker publishes its resumed state. Never combine resumed settings with a paused subtitle.
   Browser titles show confirmed percentage and game, or Paused/Idle/Disconnected, separated
   from Drops Miner by a hyphen. Never use estimates or invent unknown progress.
-- Mining has a per-account Drops / Watchtime control beside the heading. Keep it compact
+- Mining has a per-account Hybrid / Drops / Watchtime control beside the heading. Keep it compact
   on phones with a 44px touch target extending beyond the visible switch. Wait for the
-  account publication before switching views. Watchtime shows Now watching and one saved
+  account publication before switching views. Hybrid shares the Drops workspace and
+  switches between Channels and Streamers in one panel. Keep saved-only rows out of
+  Channels and manual channel ID selection. Show Now watching without reward progress
+  during fallback. Watchtime shows Now watching and one saved
   list with live/offline or unknown status. Use the existing channel search and shared
   pointer, touch and keyboard ordering controls. Game actions still edit Drops preferences.
 - In Drops mode, show watching information only in Now mining, no status subtitle or Recent activity. Channels
