@@ -1,7 +1,7 @@
 import { useEffect, useId } from 'react';
 import { useAccountState } from '../../app/accounts';
 import { Icon } from '@mdi/react';
-import { mdiChevronDown, mdiChevronRight } from '@mdi/js';
+import { mdiChevronDown, mdiChevronRight, mdiStar } from '@mdi/js';
 import type { Snapshot, WantedGame } from '../../shared/lib/types';
 import { useT } from '../../shared/lib/i18n';
 import { Art, Empty, dateTime } from '../../shared/ui/index';
@@ -50,9 +50,11 @@ export function useUpNextState(data: Snapshot | null) {
 
 export default function UpNext({
   games,
+  target,
   disclosure,
 }: {
   games: WantedGame[];
+  target: Snapshot['settings']['reward_target'];
   disclosure: ReturnType<typeof useUpNextState>;
 }) {
   const t = useT();
@@ -167,6 +169,13 @@ export default function UpNext({
                               className="hover:underline text-soft"
                               to={`/campaigns?campaign=${encodeURIComponent(item.id)}${drop.id ? `&drop=${encodeURIComponent(drop.id)}` : ''}`}
                             >
+                              {target?.campaign_id === item.id && target.drop_id === drop.id && (
+                                <Icon
+                                  path={mdiStar}
+                                  title={t('reason_target')}
+                                  className="me-1 inline size-4 align-text-bottom text-accent"
+                                />
+                              )}
                               {drop.name}
                             </CampaignLink>
                             {drop.eligibility && drop.eligibility !== 'ready' && (

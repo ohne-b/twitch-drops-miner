@@ -223,7 +223,8 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
                 ? 'connect_help'
                 : data.settings.games_to_watch.length ||
                     data.settings.auto_mine_badges ||
-                    data.settings.auto_mine_emotes
+                    data.settings.auto_mine_emotes ||
+                    (data.settings.reward_target && data.mining?.state !== 'no_selection')
                   ? 'waiting_help'
                   : 'select_games_help',
             )}
@@ -355,7 +356,11 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
             aria-labelledby="up-next-heading"
             tabIndex={0}
           >
-            <UpNext games={data.wanted_items} disclosure={upNext} />
+            <UpNext
+              games={data.wanted_items}
+              target={data.settings.reward_target}
+              disclosure={upNext}
+            />
           </div>
         </section>
       </div>
