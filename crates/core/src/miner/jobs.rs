@@ -320,7 +320,10 @@ impl Mining {
                 if result == Ok(true) {
                     self.watch_failures = 0;
                     self.next_watch = at + WATCH_INTERVAL;
-                    if self.watch_source == Source::Drops && !settings.watchtime() {
+                    if self.watch_source == Source::Drops
+                        && !settings.watchtime()
+                        && requested_at >= self.progress_started
+                    {
                         self.poll_at = Some(at + PROGRESS_DELAY);
                         self.check_watch_progress(id, &settings);
                     }

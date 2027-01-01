@@ -132,6 +132,9 @@ impl Mining {
             Event::Offline(id) | Event::Changed(id) | Event::StreamUp(id) => {
                 let now = Instant::now();
                 self.channel_events.insert(id, now);
+                if !matches!(event, Event::Changed(_)) {
+                    self.beacon_events.insert(id, now);
+                }
                 for (channels, refresh, saved) in [
                     (&mut self.channels, &mut self.refresh_channels, false),
                     (&mut self.streamers, &mut self.refresh_streamers, true),
@@ -142,7 +145,6 @@ impl Mining {
                     // A category edit needs fresh Drops eligibility but does not end
                     // a saved broadcast. A new stream always needs a new identity.
                     if !saved || !matches!(event, Event::Changed(_)) {
-                        self.beacon_events.insert(id, now);
                         channel.broadcast_id = None;
                         channel.drops_enabled = false;
                         channel.beacon_url = None;
@@ -324,17 +326,6 @@ impl Mining {
 
     pub(super) async fn reselect(&mut self, settings: &Settings) {
         let now = Utc::now();
-        if self
-            .playback
-            .as_ref()
-            .is_some_and(|state| self.watched_channel().is_none_or(|c| !state.matches(c)))
-        {
-            if let Some(cancel) = &self.playback_cancel {
-                cancel.cancel();
-            }
-            self.playback = None;
-            self.next_playback = Instant::now();
-        }
         if self.paused != settings.mining_paused {
             self.paused = settings.mining_paused;
             self.cancel_watch();
@@ -379,19 +370,27 @@ impl Mining {
             self.manual.map(|manual| manual.channel),
             |id| self.avoided.contains_key(&id),
         );
-        let next = selection.map(|(id, _)| id);
+        let next = selection.map(|(channel, _)| channel.identity.id);
+        let broadcast = selection.and_then(|(channel, _)| channel.broadcast_id.as_ref());
+        let changed_broadcast = next != self.watching
+            || broadcast != self.watch_broadcast.as_ref()
+            || self
+                .playback
+                .as_ref()
+                .is_some_and(|state| selection.is_none_or(|(channel, _)| !state.matches(channel)));
         let source = selection.map_or(Source::Drops, |(_, source)| source);
         if settings.watchtime() || source == Source::Streamers {
             // A late claim receipt stays durable but cannot gate a saved watch.
             self.claim_wait = None;
             self.poll_at = None;
         }
-        if next != self.watching || source != self.watch_source {
-            let changed_channel = next != self.watching;
-            let automatic_drops = self.watch_source == Source::Drops
+        if changed_broadcast || source != self.watch_source {
+            let automatic_drops = next != self.watching
+                && self.watch_source == Source::Drops
                 && source == Source::Drops
                 && self.manual.is_none();
-            if changed_channel {
+            if changed_broadcast {
+                self.watch_broadcast = broadcast.cloned();
                 self.reset_broadcast();
             } else {
                 // The same broadcast can gain or lose an eligible Drop. Keep
@@ -400,7 +399,7 @@ impl Mining {
             }
             self.watching = next;
             self.watch_source = source;
-            if changed_channel
+            if changed_broadcast
                 && (!automatic_drops || settings.mining_priority_mode != MiningPriorityMode::Smart)
             {
                 self.next_watch = self.watch_started;
@@ -426,6 +425,7 @@ impl Mining {
     pub(super) fn reset_broadcast(&mut self) {
         self.cancel_watch();
         self.playback = None;
+        self.watch_started = Instant::now();
         self.reset_progress();
         self.next_playback = self.watch_started;
         self.watch_failures = 0;
@@ -434,7 +434,7 @@ impl Mining {
     fn reset_progress(&mut self) {
         self.poll_cancel.cancel();
         self.poll_cancel = CancellationToken::new();
-        self.watch_started = Instant::now();
+        self.progress_started = Instant::now();
         self.watch_progress = None;
         self.poll_at = None;
         self.last_progress = None;
@@ -517,6 +517,7 @@ impl Mining {
             || settings.mining_paused
             || self.watching != Some(channel)
             || requested_at < self.watch_started
+            || requested_at < self.progress_started
             || requested_at < self.last_inventory
             || self
                 .channel_events

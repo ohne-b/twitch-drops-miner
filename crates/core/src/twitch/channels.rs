@@ -588,7 +588,7 @@ pub fn select_channel(
         streamers: channels,
     }
     .select(campaigns, settings, now, current, manual, |_| false)
-    .map(|(id, _)| id)
+    .map(|(channel, _)| channel.identity.id)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -602,7 +602,7 @@ pub(crate) struct ChannelSources<'a> {
     pub streamers: &'a [Channel],
 }
 
-impl ChannelSources<'_> {
+impl<'a> ChannelSources<'a> {
     pub fn select(
         &self,
         campaigns: &[Campaign],
@@ -611,41 +611,43 @@ impl ChannelSources<'_> {
         current: Option<u64>,
         manual: Option<u64>,
         avoided: impl Fn(u64) -> bool,
-    ) -> Option<(u64, Source)> {
+    ) -> Option<(&'a Channel, Source)> {
         if !settings.watchtime() {
             if let Some(id) = manual {
                 // An offline manual selection waits for that broadcaster.
                 return self
                     .drops
                     .iter()
-                    .any(|c| c.identity.id == id && c.online())
-                    .then_some((id, Source::Drops));
+                    .find(|c| c.identity.id == id && c.online())
+                    .map(|c| (c, Source::Drops));
             }
-            if let Some(id) = select_drop(self.drops, campaigns, settings, now, current, &avoided) {
-                return Some((id, Source::Drops));
+            if let Some(channel) =
+                select_drop(self.drops, campaigns, settings, now, current, &avoided)
+            {
+                return Some((channel, Source::Drops));
             }
         }
         settings
             .saved_streamers()
             .iter()
-            .filter(|saved| {
-                self.streamers.iter().any(|c| {
+            .filter_map(|saved| {
+                self.streamers.iter().find(|c| {
                     c.online() && c.identity.id == saved.id && c.identity.login == saved.login
                 })
             })
-            .min_by_key(|saved| avoided(saved.id))
-            .map(|saved| (saved.id, Source::Streamers))
+            .min_by_key(|channel| avoided(channel.identity.id))
+            .map(|channel| (channel, Source::Streamers))
     }
 }
 
-fn select_drop(
-    channels: &[Channel],
+fn select_drop<'a>(
+    channels: &'a [Channel],
     campaigns: &[Campaign],
     settings: &Settings,
     now: DateTime<Utc>,
     current: Option<u64>,
     avoided: impl Fn(u64) -> bool,
-) -> Option<u64> {
+) -> Option<&'a Channel> {
     let campaigns: Vec<_> = campaigns
         .iter()
         .filter(|c| c.can_mine(settings, now))
@@ -658,17 +660,18 @@ fn select_drop(
         .filter_map(|channel| {
             let priority = channel_priority(channel, &campaigns)?;
             let id = channel.identity.id;
-            Some((
+            let rank = (
                 avoided(id),
                 priority,
                 Reverse(channel.acl_based),
                 Some(id) != current,
                 Reverse(channel.viewers),
                 id,
-            ))
+            );
+            Some((rank, channel))
         })
-        .min()
-        .map(|(_, _, _, _, _, id)| id)
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, channel)| channel)
 }
 
 #[cfg(test)]

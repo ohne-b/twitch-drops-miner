@@ -141,6 +141,8 @@ struct Mining {
     status: InventoryStatus,
     watching: Option<u64>,
     watch_source: Source,
+    watch_broadcast: Option<String>,
+    progress_started: Instant,
     poll_cancel: CancellationToken,
     paused: bool,
     watch_started: Instant,
@@ -263,6 +265,8 @@ impl Mining {
             status: InventoryStatus::default(),
             watching: None,
             watch_source: Source::Drops,
+            watch_broadcast: None,
+            progress_started: now,
             poll_cancel: CancellationToken::new(),
             paused: false,
             watch_started: now,
@@ -385,6 +389,7 @@ impl Mining {
             self.channels_loaded = false;
             self.watching = None;
             self.watch_source = Source::Drops;
+            self.watch_broadcast = None;
             self.watch_started = Instant::now();
             self.watch_progress = None;
             self.last_progress = None;

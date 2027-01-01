@@ -230,3 +230,55 @@ async fn discovery_can_preempt_fallback_while_a_streamer_batch_is_stalled() {
     finish_job(&mut miner, &pool).await;
     pool.close().await;
 }
+
+#[tokio::test]
+async fn role_change_accepts_a_delayed_beacon_only_for_the_same_broadcast() {
+    for replacement in [false, true] {
+        let server = MockServer::start().await;
+        let (_dir, mut miner, _, mut pool) = miner(&server).await;
+        let settings = hybrid(&mut miner, &pool).await;
+        miner.event(Event::Offline(20)).await.unwrap();
+        let pending = miner.channels[0].clone();
+        let requested_at = Instant::now();
+        miner.watch_failures = 2;
+        miner.next_watch = requested_at + WATCH_INTERVAL;
+        let playback = CancellationToken::new();
+        miner.playback_cancel = Some(playback.clone());
+        if replacement {
+            miner.streamers[1].broadcast_id = Some("replacement".into());
+            miner.spawn(JobKind::Watch, std::future::pending());
+        }
+        miner.channels[0].drops_enabled = false;
+        miner.reselect(&settings).await;
+        assert!(miner.watch_source == Source::Streamers);
+        assert_eq!(playback.is_cancelled(), replacement);
+        if replacement {
+            finish_job(&mut miner, &pool).await;
+            assert_eq!(miner.watch_failures, 0);
+            assert!(miner.next_watch <= Instant::now());
+        } else {
+            assert_eq!(miner.watch_failures, 2);
+        }
+        let at = requested_at + WATCH_INTERVAL + Duration::from_secs(5);
+        miner
+            .complete(
+                Job::Watch {
+                    channel: Box::new(pending),
+                    result: Ok(true),
+                    requested_at,
+                    at,
+                },
+                &pool,
+            )
+            .await
+            .unwrap();
+        if replacement {
+            assert!(miner.next_watch <= Instant::now());
+        } else {
+            assert_eq!(miner.next_watch, at + WATCH_INTERVAL);
+            assert_eq!(miner.watch_failures, 0);
+        }
+        assert!(miner.poll_at.is_none());
+        pool.close().await;
+    }
+}
