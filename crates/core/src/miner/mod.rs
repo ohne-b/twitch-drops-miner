@@ -132,6 +132,9 @@ struct Mining {
     events: mpsc::Receiver<Event>,
     campaigns: Vec<Campaign>,
     channels: Vec<Channel>,
+    streamers: Vec<Channel>,
+    refresh_streamers: HashMap<u64, Instant>,
+    streamer_reads: CancellationToken,
     channels_loaded: bool,
     mode: MiningMode,
     channel_reads: CancellationToken,
@@ -251,6 +254,9 @@ impl Mining {
             events,
             campaigns: vec![],
             channels: vec![],
+            streamers: vec![],
+            refresh_streamers: HashMap::new(),
+            streamer_reads: CancellationToken::new(),
             channels_loaded: false,
             mode: MiningMode::default(),
             channel_reads: CancellationToken::new(),
@@ -328,7 +334,14 @@ impl Mining {
             let settings = self.app.settings.read().await.clone();
             // A settings write may finish before its command reaches the supervisor.
             self.sync_channel_source(&settings, pool);
+            let previous = self.watching;
             self.reselect(&settings).await;
+            if previous != self.watching
+                && self.channels.len() + self.streamers.len()
+                    > crate::twitch::channels::MAX_CHANNELS
+            {
+                self.subscribe_channels(pool);
+            }
             self.publish_and_schedule(&settings).await?;
         }
     }
@@ -340,8 +353,12 @@ impl Mining {
         }
         // Archiving and discovery can both yield to a settings save. Leave the
         // next selection to the worker loop before starting any obsolete work.
-        if Instant::now() >= self.next_retry && *self.app.settings.read().await == *settings {
-            self.schedule(settings).await;
+        if *self.app.settings.read().await == *settings {
+            if Instant::now() >= self.next_retry {
+                self.schedule(settings).await;
+            } else {
+                self.schedule_during_backoff(settings);
+            }
         }
         let app = self.app.clone();
         let current = app.settings.read().await;
@@ -363,6 +380,8 @@ impl Mining {
             self.rejected_account_ids.clear();
             self.unclaimed_inventory.clear();
             self.channels.clear();
+            self.streamers.clear();
+            self.refresh_streamers.clear();
             self.channels_loaded = false;
             self.watching = None;
             self.watch_source = Source::Drops;

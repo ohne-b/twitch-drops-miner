@@ -62,7 +62,7 @@ async fn watchtime_reorders_preempts_and_waits_without_falling_back_to_games() {
     assert!(miner.watching.is_none());
     assert!(miner.app.snapshot.read().await.channels.is_empty());
     miner.schedule(&settings).await;
-    assert!(miner.busy.contains(&JobKind::Update));
+    assert!(miner.busy.contains(&JobKind::Streamers));
     finish_job(&mut miner, &pool).await;
     miner.reselect(&settings).await;
     miner.publish(&settings).await.unwrap();
@@ -88,13 +88,13 @@ async fn watchtime_reorders_preempts_and_waits_without_falling_back_to_games() {
     assert!(previous.is_cancelled());
     assert_eq!(miner.watch_channel(&settings).unwrap().identity.id, 10);
     assert!(miner.next_watch <= Instant::now());
-    assert!(miner.refresh_channels.is_empty());
+    assert!(miner.refresh_streamers.is_empty());
 
     miner.event(Event::Offline(10)).await.unwrap();
     miner.reselect(&settings).await;
     assert_eq!(miner.watching, Some(20));
     miner.event(Event::StreamUp(10)).await.unwrap();
-    miner.refresh_channels.insert(10, Instant::now());
+    miner.refresh_streamers.insert(10, Instant::now());
     miner.next_watch = Instant::now() + WATCH_INTERVAL;
     miner.schedule(&settings).await;
     finish_job(&mut miner, &pool).await;
@@ -119,7 +119,7 @@ async fn watchtime_reorders_preempts_and_waits_without_falling_back_to_games() {
         miner.app.snapshot.read().await.mining.state,
         MiningState::NoSelection
     );
-    assert!(miner.channels.is_empty());
+    assert!(miner.streamers.is_empty());
     miner.schedule(&settings).await;
     assert!(miner.jobs.is_empty());
     pool.close().await;
@@ -212,7 +212,7 @@ async fn watchtime_reuses_beacons_without_polling_or_estimating_drops_and_respec
     finish_job(&mut miner, &pool).await;
     miner.claim_wait = Some(("prior-reward".into(), Instant::now(), 0));
     miner.reselect(&settings).await;
-    miner.channels[0].beacon_url = Some(format!("{}/watch", server.uri()).parse().unwrap());
+    miner.streamers[0].beacon_url = Some(format!("{}/watch", server.uri()).parse().unwrap());
     miner.schedule(&settings).await;
     assert!(miner.busy.contains(&JobKind::Watch));
     finish_job(&mut miner, &pool).await;
@@ -276,8 +276,8 @@ async fn incomplete_streamer_batches_retry_only_missing_rows_without_stalling_th
     finish_job(&mut miner, &pool).await;
     miner.reselect(&settings).await;
     assert_eq!(miner.watching, Some(2));
-    assert_eq!(miner.refresh_channels.len(), 2);
-    assert!(miner.refresh_channels[&1] > Instant::now());
+    assert_eq!(miner.refresh_streamers.len(), 2);
+    assert!(miner.refresh_streamers[&1] > Instant::now());
     assert!(miner.next_retry <= Instant::now());
     miner.next_watch = Instant::now() + WATCH_INTERVAL;
     miner.schedule(&settings).await;
@@ -299,20 +299,20 @@ async fn incomplete_streamer_batches_retry_only_missing_rows_without_stalling_th
     assert!(!warning.recovered);
     let warning_id = warning.id;
     drop(state);
-    assert_eq!(miner.refresh_channels.len(), 1);
-    miner.refresh_channels.insert(1, Instant::now());
+    assert_eq!(miner.refresh_streamers.len(), 1);
+    miner.refresh_streamers.insert(1, Instant::now());
     miner
         .complete(
             Job::Streamers {
                 ids: vec![1],
-                result: Ok(vec![miner.channels[0].clone()]),
+                result: Ok(vec![miner.streamers[0].clone()]),
                 requested_at: Instant::now(),
             },
             &pool,
         )
         .await
         .unwrap();
-    assert!(miner.refresh_channels.is_empty());
+    assert!(miner.refresh_streamers.is_empty());
     assert!(
         miner
             .app
@@ -352,9 +352,9 @@ async fn switching_modes_discards_late_directory_manual_and_streamer_results() {
         .complete_lookup(revision, requested_at, Ok(Some(old.clone())), &pool)
         .unwrap();
     assert!(miner.manual.is_none() && miner.manual_pending.is_none() && miner.lookup.is_none());
-    assert_eq!(miner.channels.len(), 2);
-    assert!(miner.channels.iter().all(|c| !c.online()));
-    miner.spawn(JobKind::Update, async move {
+    assert_eq!(miner.streamers.len(), 2);
+    assert!(miner.streamers.iter().all(|c| !c.online()));
+    miner.spawn(JobKind::Streamers, async move {
         Job::Streamers {
             ids: vec![10],
             requested_at,
@@ -383,11 +383,11 @@ async fn metadata_changes_keep_the_top_live_broadcast_even_when_refresh_fails() 
     finish_job(&mut miner, &pool).await;
     miner.reselect(&settings).await;
     let started = miner.watch_started;
-    miner.channels[0].beacon_url = Some(format!("{}/watch", server.uri()).parse().unwrap());
+    miner.streamers[0].beacon_url = Some(format!("{}/watch", server.uri()).parse().unwrap());
     miner.event(Event::Changed(20)).await.unwrap();
     miner.reselect(&settings).await;
     assert_eq!(miner.watching, Some(20));
-    assert!(miner.refresh_channels.contains_key(&20));
+    assert!(miner.refresh_streamers.contains_key(&20));
     miner
         .complete(
             Job::Streamers {
@@ -422,10 +422,10 @@ async fn missed_stream_down_is_reconciled_without_successful_inventory_or_beacon
     let mut settings = priorities();
     settings.minimum_refresh_interval_minutes = 1440;
     save(&mut miner, &intent, &pool, &settings).await;
-    for channel in &mut miner.channels {
+    for channel in &mut miner.streamers {
         channel.broadcast_id = Some("old".into());
     }
-    miner.refresh_channels.clear();
+    miner.refresh_streamers.clear();
     miner.reselect(&settings).await;
     assert_eq!(miner.watching, Some(20));
     miner
@@ -442,12 +442,12 @@ async fn missed_stream_down_is_reconciled_without_successful_inventory_or_beacon
     miner.next_watch = Instant::now() + WATCH_INTERVAL;
     miner.next_streamer_check = Instant::now();
     miner.schedule(&settings).await;
-    assert!(miner.busy.contains(&JobKind::Update));
+    assert!(miner.busy.contains(&JobKind::Streamers));
     finish_job(&mut miner, &pool).await;
     miner.reselect(&settings).await;
     assert_eq!(miner.watching, Some(10));
     assert!(miner.next_streamer_check > Instant::now());
-    assert!(miner.refresh_channels.is_empty());
+    assert!(miner.refresh_streamers.is_empty());
     pool.close().await;
 }
 
@@ -473,7 +473,7 @@ async fn slow_failed_batches_do_not_starve_lower_priorities() {
     save(&mut miner, &intent, &pool, &settings).await;
     // Both failed batches have become due again while the last row waited.
     let now = Instant::now();
-    for (&id, due) in &mut miner.refresh_channels {
+    for (&id, due) in &mut miner.refresh_streamers {
         *due = now
             - Duration::from_secs(if id <= 20 {
                 20
@@ -537,7 +537,8 @@ async fn replacement_broadcast_cancels_the_old_beacon_and_resets_its_failures() 
     miner.next_watch = started + WATCH_INTERVAL;
     let mut replacement = previous.clone();
     replacement.broadcast_id = Some("restarted".into());
-    miner.update_channels(vec![replacement], Instant::now());
+    miner.refresh_streamers.insert(20, Instant::now());
+    miner.update_channels(vec![replacement], Instant::now(), Source::Streamers);
     miner.reselect(&settings).await;
     finish_job(&mut miner, &pool).await;
     assert!(!miner.accept_beacon(previous, started, Instant::now()));

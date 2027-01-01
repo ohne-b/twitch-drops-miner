@@ -51,10 +51,7 @@ impl Mining {
         if settings.mining_paused || self.claim_wait.is_some() {
             return None;
         }
-        let channel = self
-            .channels
-            .iter()
-            .find(|c| Some(c.identity.id) == self.watching && c.online())?;
+        let channel = self.watched_channel().filter(|channel| channel.online())?;
         let eligible = if self.watch_source == Source::Streamers {
             settings.saved_streamers().iter().any(|saved| {
                 saved.id == channel.identity.id && saved.login == channel.identity.login
@@ -132,57 +129,62 @@ impl Mining {
                     self.notifications.insert(id);
                 }
             }
-            Event::Offline(id) => {
-                self.channel_events.insert(id, Instant::now());
-                self.beacon_events.insert(id, Instant::now());
-                if let Some(channel) = self.channels.iter_mut().find(|c| c.identity.id == id) {
-                    channel.broadcast_id = None;
-                    channel.game = None;
-                    channel.viewers = None;
-                    channel.drops_enabled = false;
-                    channel.beacon_url = None;
-                    self.publish = true;
-                }
-                self.refresh_channels.remove(&id);
-            }
-            Event::Changed(id) | Event::StreamUp(id) => {
-                self.channel_events.insert(id, Instant::now());
-                if let Some(channel) = self.channels.iter_mut().find(|c| c.identity.id == id) {
-                    // A title or category edit cannot invalidate a live Watchtime
-                    // broadcast. A new stream still needs its own broadcast ID.
-                    if self.mode != MiningMode::Watchtime || matches!(event, Event::StreamUp(_)) {
-                        self.beacon_events.insert(id, Instant::now());
+            Event::Offline(id) | Event::Changed(id) | Event::StreamUp(id) => {
+                let now = Instant::now();
+                self.channel_events.insert(id, now);
+                for (channels, refresh, saved) in [
+                    (&mut self.channels, &mut self.refresh_channels, false),
+                    (&mut self.streamers, &mut self.refresh_streamers, true),
+                ] {
+                    let Some(channel) = channels.iter_mut().find(|c| c.identity.id == id) else {
+                        continue;
+                    };
+                    // A category edit needs fresh Drops eligibility but does not end
+                    // a saved broadcast. A new stream always needs a new identity.
+                    if !saved || !matches!(event, Event::Changed(_)) {
+                        self.beacon_events.insert(id, now);
                         channel.broadcast_id = None;
                         channel.drops_enabled = false;
                         channel.beacon_url = None;
                     }
                     channel.game = None;
                     self.publish = true;
-                    self.refresh_channels
-                        .insert(id, Instant::now() + CHANNEL_DELAY);
+                    if matches!(event, Event::Offline(_)) {
+                        channel.viewers = None;
+                        refresh.remove(&id);
+                    } else {
+                        refresh.insert(id, now + CHANNEL_DELAY);
+                    }
                 }
             }
             Event::Viewers { id, count } => {
-                self.viewer_events.insert(id, Instant::now());
-                if let Some(channel) = self.channels.iter_mut().find(|c| c.identity.id == id) {
-                    if channel.online() {
-                        channel.viewers = Some(count);
-                        if let Some(channel) = self
-                            .app
-                            .snapshot
-                            .write()
-                            .await
-                            .channels
-                            .iter_mut()
-                            .find(|c| c.id == id)
-                        {
+                let now = Instant::now();
+                self.viewer_events.insert(id, now);
+                let mut live = false;
+                for (channels, refresh) in [
+                    (&mut self.channels, &mut self.refresh_channels),
+                    (&mut self.streamers, &mut self.refresh_streamers),
+                ] {
+                    if let Some(channel) = channels.iter_mut().find(|c| c.identity.id == id) {
+                        if channel.online() {
                             channel.viewers = Some(count);
+                            live = true;
+                        } else {
+                            refresh.entry(id).or_insert(now + CHANNEL_DELAY);
                         }
-                    } else {
-                        self.refresh_channels
-                            .entry(id)
-                            .or_insert(Instant::now() + CHANNEL_DELAY);
                     }
+                }
+                if live
+                    && let Some(channel) = self
+                        .app
+                        .snapshot
+                        .write()
+                        .await
+                        .channels
+                        .iter_mut()
+                        .find(|c| c.id == id)
+                {
+                    channel.viewers = Some(count);
                 }
             }
         }
@@ -322,12 +324,11 @@ impl Mining {
 
     pub(super) async fn reselect(&mut self, settings: &Settings) {
         let now = Utc::now();
-        if self.playback.as_ref().is_some_and(|state| {
-            self.channels
-                .iter()
-                .find(|c| Some(c.identity.id) == self.watching)
-                .is_none_or(|c| !state.matches(c))
-        }) {
+        if self
+            .playback
+            .as_ref()
+            .is_some_and(|state| self.watched_channel().is_none_or(|c| !state.matches(c)))
+        {
             if let Some(cancel) = &self.playback_cancel {
                 cancel.cancel();
             }
@@ -368,7 +369,7 @@ impl Mining {
         self.avoided.retain(|_, until| checked_at < *until);
         let selection = ChannelSources {
             drops: &self.channels,
-            streamers: &self.channels,
+            streamers: &self.streamers,
         }
         .select(
             &self.campaigns,
@@ -406,7 +407,7 @@ impl Mining {
             }
             self.publish = true;
             if !settings.mining_paused
-                && let Some(channel) = self.channels.iter().find(|c| Some(c.identity.id) == next)
+                && let Some(channel) = self.watched_channel()
             {
                 let status = message("status.watching", &[("channel", &channel.identity.name)]);
                 self.app.status(status.clone()).await;
@@ -465,8 +466,11 @@ impl Mining {
         {
             return false;
         }
-        let Some(current) = self
-            .channels
+        let channels = match self.watch_source {
+            Source::Drops => &mut self.channels,
+            Source::Streamers => &mut self.streamers,
+        };
+        let Some(current) = channels
             .iter_mut()
             .find(|c| c.identity.id == id && c.broadcast_id == channel.broadcast_id)
         else {
@@ -481,7 +485,11 @@ impl Mining {
     }
 
     pub(super) fn watch_failed(&mut self, id: u64, now: Instant) -> bool {
-        self.refresh_channels.insert(id, now);
+        match self.watch_source {
+            Source::Drops => &mut self.refresh_channels,
+            Source::Streamers => &mut self.refresh_streamers,
+        }
+        .insert(id, now);
         self.watch_failures += 1;
         if self.watch_failures < 3 {
             return false;

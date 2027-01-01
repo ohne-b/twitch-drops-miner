@@ -12,6 +12,7 @@ pub(super) enum JobKind {
     Poll,
     Claim,
     Update,
+    Streamers,
     Notification,
 }
 
@@ -115,6 +116,7 @@ impl Mining {
                 Some(self.channel_reads.clone())
             }
             JobKind::Poll => Some(self.poll_cancel.clone()),
+            JobKind::Streamers => Some(self.streamer_reads.clone()),
             _ => None,
         };
         self.busy.insert(kind);
@@ -253,13 +255,13 @@ impl Mining {
             } => {
                 let outcome = result.and_then(|channels| {
                     let complete = channels.len() == ids.len();
-                    self.update_channels(channels, requested_at);
+                    self.update_channels(channels, requested_at, Source::Streamers);
                     complete.then_some(()).ok_or(TwitchError::InvalidResponse)
                 });
                 // Do not block unrelated watches, claims, or later batches while
                 // retrying a failed stream lookup. Preserve newer PubSub events.
                 for id in ids {
-                    if let Some(due) = self.refresh_channels.get_mut(&id)
+                    if let Some(due) = self.refresh_streamers.get_mut(&id)
                         && *due <= requested_at
                     {
                         *due = now + Duration::from_secs(10);
@@ -267,7 +269,7 @@ impl Mining {
                 }
                 // Batches share one Activity entry. A healthy batch alone cannot
                 // confirm recovery while earlier lookups still await a retry.
-                if outcome.is_ok() && !self.refresh_channels.is_empty() {
+                if outcome.is_ok() && !self.refresh_streamers.is_empty() {
                     return Ok(());
                 }
                 outcome
@@ -275,7 +277,7 @@ impl Mining {
             Job::Update {
                 result,
                 requested_at,
-            } => result.map(|channels| self.update_channels(channels, requested_at)),
+            } => result.map(|channels| self.update_channels(channels, requested_at, Source::Drops)),
             Job::Playback {
                 state,
                 requested_at,
@@ -295,7 +297,7 @@ impl Mining {
                 if requested_at < self.watch_started
                     || settings.mining_paused
                     || self.watching != Some(state.channel)
-                    || !self.channels.iter().any(|c| state.matches(c))
+                    || self.watched_channel().is_none_or(|c| !state.matches(c))
                 {
                     return Ok(());
                 }

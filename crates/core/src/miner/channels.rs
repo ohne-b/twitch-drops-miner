@@ -3,20 +3,28 @@ use crate::twitch::channels::MAX_CHANNELS;
 
 impl Mining {
     pub(super) fn matches_streamers(&self, settings: &Settings) -> bool {
-        self.channels_loaded
-            && self
-                .channels
-                .iter()
-                .map(|c| (c.identity.id, &c.identity.login))
-                .eq(settings.streamers_to_watch.iter().map(|s| (s.id, &s.login)))
+        self.streamers
+            .iter()
+            .map(|c| (c.identity.id, &c.identity.login))
+            .eq(settings.saved_streamers().iter().map(|s| (s.id, &s.login)))
     }
 
-    /// Watchtime subscribes to saved broadcasters, including offline ones. Reordering
-    /// keeps live stream evidence and never depends on campaign discovery.
+    pub(super) fn watched_channel(&self) -> Option<&Channel> {
+        let channels = match self.watch_source {
+            Source::Drops => &self.channels,
+            Source::Streamers => &self.streamers,
+        };
+        channels
+            .iter()
+            .find(|c| Some(c.identity.id) == self.watching)
+    }
+
     pub(super) fn sync_channel_source(&mut self, settings: &Settings, pool: &PubSub) {
         let switched =
             self.mode != settings.mining_mode || self.seen.mode_revision != settings.mode_revision;
         if switched {
+            self.channel_reads.cancel();
+            self.channel_reads = CancellationToken::new();
             self.poll_cancel.cancel();
             self.poll_cancel = CancellationToken::new();
             self.mode = settings.mining_mode;
@@ -30,33 +38,29 @@ impl Mining {
             self.lookup = None;
             self.refresh_channels.clear();
             self.next_retry = Instant::now();
-            self.next_streamer_check = Instant::now() + STREAMER_CHECK_INTERVAL;
         }
-        if settings.watchtime() {
-            if self.matches_streamers(settings) {
-                return;
-            }
-            let mut known: HashMap<_, _> = self
-                .channels
-                .drain(..)
-                .map(|c| (c.identity.id, c))
-                .collect();
-            for streamer in &settings.streamers_to_watch {
-                let channel = known
-                    .remove(&streamer.id)
-                    .filter(|c| c.identity.login == streamer.login)
-                    .unwrap_or_else(|| {
-                        self.refresh_channels.insert(streamer.id, Instant::now());
-                        Channel::offline(streamer.clone(), false)
-                    });
-                self.channels.push(channel);
-            }
-            self.channels_loaded = true;
-        } else if !switched {
+        if !switched && self.matches_streamers(settings) {
             return;
         }
-        self.channel_reads.cancel();
-        self.channel_reads = CancellationToken::new();
+
+        // A saved-list edit must not interrupt a concurrent directory, poll or manual lookup.
+        self.streamer_reads.cancel();
+        self.streamer_reads = CancellationToken::new();
+        let mut known: HashMap<_, _> = self
+            .streamers
+            .drain(..)
+            .map(|c| (c.identity.id, c))
+            .collect();
+        for streamer in settings.saved_streamers() {
+            let channel = known
+                .remove(&streamer.id)
+                .filter(|c| c.identity.login == streamer.login)
+                .unwrap_or_else(|| {
+                    self.refresh_streamers.insert(streamer.id, Instant::now());
+                    Channel::offline(streamer.clone(), false)
+                });
+            self.streamers.push(channel);
+        }
         self.reconcile_subscriptions(pool);
         self.publish = true;
     }
@@ -68,13 +72,27 @@ impl Mining {
             && (self.channels.len() >= MAX_CHANNELS || self.busy.contains(&JobKind::Channels))
     }
 
+    pub(super) fn subscription_ids(&self) -> Vec<u64> {
+        // Keep the active watch, then ranked discovery. Saved identities outside
+        // the topic budget still receive the periodic batched live check.
+        let mut seen = HashSet::new();
+        self.manual
+            .map(|manual| manual.channel)
+            .or_else(|| self.watched_channel().map(|c| c.identity.id))
+            .into_iter()
+            .chain(
+                self.channels
+                    .iter()
+                    .chain(&self.streamers)
+                    .map(|c| c.identity.id),
+            )
+            .filter(|id| seen.insert(*id))
+            .take(MAX_CHANNELS)
+            .collect()
+    }
+
     pub(super) fn subscribe_channels(&self, pool: &PubSub) {
-        let ids: Vec<_> = self
-            .channels
-            .iter()
-            .map(|channel| channel.identity.id)
-            .collect();
-        pool.set_channels(&ids);
+        pool.set_channels(&self.subscription_ids());
     }
 
     pub(super) fn replace_channels(
@@ -89,7 +107,7 @@ impl Mining {
         if intent.clear != self.seen.clear {
             return;
         }
-        self.preserve_channel_events(&mut channels, requested_at);
+        self.preserve_channel_events(&mut channels, requested_at, Source::Drops);
         if let Some(ManualSelection { channel: id, .. }) = self.manual
             && !channels.iter().any(|c| c.identity.id == id)
             && let Some(current) = self.channels.iter().find(|c| c.identity.id == id)
@@ -105,47 +123,73 @@ impl Mining {
     }
 
     fn reconcile_subscriptions(&mut self, pool: &PubSub) {
-        let ids: HashSet<_> = self.channels.iter().map(|c| c.identity.id).collect();
+        let mut ids: HashSet<_> = self.channels.iter().map(|c| c.identity.id).collect();
+        self.refresh_channels.retain(|id, _| ids.contains(id));
+        let saved: HashSet<_> = self.streamers.iter().map(|c| c.identity.id).collect();
+        self.refresh_streamers.retain(|id, _| saved.contains(id));
+        ids.extend(saved);
         self.channel_events.retain(|id, _| ids.contains(id));
         self.beacon_events.retain(|id, _| ids.contains(id));
         self.viewer_events.retain(|id, _| ids.contains(id));
-        self.refresh_channels.retain(|id, _| ids.contains(id));
         self.subscribe_channels(pool);
     }
 
-    pub(super) fn update_channels(&mut self, mut updated: Vec<Channel>, requested_at: Instant) {
-        self.preserve_channel_events(&mut updated, requested_at);
+    pub(super) fn update_channels(
+        &mut self,
+        mut updated: Vec<Channel>,
+        requested_at: Instant,
+        source: Source,
+    ) {
+        self.preserve_channel_events(&mut updated, requested_at, source);
+        let (channels, refresh) = match source {
+            Source::Drops => (&mut self.channels, &mut self.refresh_channels),
+            Source::Streamers => (&mut self.streamers, &mut self.refresh_streamers),
+        };
         for channel in updated {
             let id = channel.identity.id;
-            if self
-                .refresh_channels
-                .get(&id)
-                .is_some_and(|due| *due <= requested_at)
-            {
-                self.refresh_channels.remove(&id);
+            if refresh.get(&id).is_some_and(|due| *due <= requested_at) {
+                refresh.remove(&id);
             }
-            if let Some(current) = self.channels.iter_mut().find(|c| c.identity.id == id) {
+            if let Some(current) = channels.iter_mut().find(|c| c.identity.id == id) {
                 *current = channel;
-                self.channel_events
-                    .entry(id)
-                    .and_modify(|at| *at = (*at).max(requested_at))
-                    .or_insert(requested_at);
+                if source == Source::Drops {
+                    self.channel_events
+                        .entry(id)
+                        .and_modify(|at| *at = (*at).max(requested_at))
+                        .or_insert(requested_at);
+                }
             }
         }
         self.publish = true;
     }
 
-    fn preserve_channel_events(&mut self, channels: &mut [Channel], requested_at: Instant) {
+    fn preserve_channel_events(
+        &mut self,
+        channels: &mut [Channel],
+        requested_at: Instant,
+        source: Source,
+    ) {
         for channel in channels {
             let id = channel.identity.id;
-            let Some(current) = self.channels.iter().find(|c| c.identity.id == id) else {
+            let (current, stale) = match source {
+                Source::Drops => (
+                    &self.channels,
+                    self.channel_events
+                        .get(&id)
+                        .is_some_and(|at| *at > requested_at),
+                ),
+                // Offline removes the pending check. Stream-up schedules a newer check.
+                Source::Streamers => (
+                    &self.streamers,
+                    self.refresh_streamers
+                        .get(&id)
+                        .is_none_or(|due| *due > requested_at),
+                ),
+            };
+            let Some(current) = current.iter().find(|c| c.identity.id == id) else {
                 continue;
             };
-            if self
-                .channel_events
-                .get(&id)
-                .is_some_and(|at| *at > requested_at)
-            {
+            if stale {
                 *channel = current.clone();
                 continue;
             }
@@ -160,7 +204,7 @@ impl Mining {
             if current.broadcast_id == channel.broadcast_id {
                 // Metadata refreshes must preserve both beacon acknowledgements and invalidations.
                 channel.beacon_url.clone_from(&current.beacon_url);
-            } else if self.watching == Some(id) {
+            } else if self.watch_source == source && self.watching == Some(id) {
                 // A missed offline/online pair can replace the broadcast in place.
                 self.reset_broadcast();
                 if channel.online() {
@@ -252,7 +296,11 @@ impl Mining {
             Ok(None) => return Some("gui.channels.not_found"),
             Err(_) => return Some("gui.channels.lookup_failed"),
         };
-        self.preserve_channel_events(std::slice::from_mut(&mut resolved), requested_at);
+        self.preserve_channel_events(
+            std::slice::from_mut(&mut resolved),
+            requested_at,
+            Source::Drops,
+        );
         let id = resolved.identity.id;
         self.channels.retain(|c| c.identity.id != id);
         self.channels.insert(0, resolved);
