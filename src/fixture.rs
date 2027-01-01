@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 use tokio::{sync::mpsc, task::JoinHandle};
 
 use crate::{
-    dto::{HistoryEntry, Login, ManualMode, OAuthCode, Snapshot},
+    domain::{Channel, Game},
+    dto::{HistoryEntry, Login, ManualMode, MiningState, MiningStatus, OAuthCode, Snapshot},
+    twitch::channels::select_channel,
     web::{App, Command, CommandRequest},
 };
 
@@ -260,12 +262,50 @@ pub async fn pending_workers(app: &Arc<App>) {
     }
 }
 
+fn watchtime(state: &mut Snapshot) {
+    let settings = &state.settings.values;
+    let channels: Vec<_> = settings
+        .streamers_to_watch
+        .iter()
+        .cloned()
+        .map(|streamer| {
+            let mut channel = Channel::offline(streamer, false);
+            // Only the two fixture broadcasters are live, with no Drops requirement.
+            if matches!(channel.identity.id, 1 | 2) {
+                channel.broadcast_id = Some(channel.identity.id.to_string());
+                channel.game = Some(Game::parse(&json!({"id": 1, "name": "Rust"})).unwrap());
+            }
+            channel
+        })
+        .collect();
+    let watching = if settings.mining_paused {
+        None
+    } else {
+        select_channel(&channels, &[], settings, chrono::Utc::now(), None, None)
+    };
+    state.channels = channels.iter().map(|c| c.view(watching, &[])).collect();
+    state.mining = MiningStatus {
+        state: if settings.mining_paused {
+            MiningState::Paused
+        } else if watching.is_some() {
+            MiningState::Watching
+        } else if channels.is_empty() {
+            MiningState::NoSelection
+        } else {
+            MiningState::WaitingChannel
+        },
+        channel_id: watching,
+        ..Default::default()
+    };
+}
+
 async fn commands(
     app: Arc<crate::app::Application>,
     web: Arc<App>,
     mut receiver: mpsc::Receiver<CommandRequest>,
 ) {
     let mut manual_until: Option<tokio::time::Instant> = None;
+    let mut in_watchtime = false;
     loop {
         let request = tokio::select! {
             _ = app.shutdown.cancelled()=>break,
@@ -311,6 +351,7 @@ async fn commands(
             }
             Command::ExitManual => {
                 manual_until = None;
+                in_watchtime = false;
                 let mode = ManualMode::default();
                 app.snapshot.write().await.manual_mode = mode.clone();
                 web.sockets.emit("manual_mode_update", &mode).await;
@@ -390,18 +431,32 @@ async fn commands(
             }
             Command::SettingsChanged => {
                 let mut state = app.snapshot.write().await;
-                let paused = state.settings.values.mining_paused;
-                let watching = state.mining.channel_id;
-                for channel in &mut state.channels {
-                    channel.watching = !paused && Some(channel.id) == watching;
-                }
-                state.mining.state = if paused {
-                    crate::dto::MiningState::Paused
-                } else if state.manual_mode.active {
-                    crate::dto::MiningState::ManualWatching
+                if state.settings.values.watchtime() {
+                    manual_until = None;
+                    in_watchtime = true;
+                    watchtime(&mut state);
                 } else {
-                    crate::dto::MiningState::Watching
-                };
+                    if in_watchtime {
+                        in_watchtime = false;
+                        let drops = snapshot();
+                        state.channels = drops.channels;
+                        state.current_drop = drops.current_drop;
+                        state.wanted_items = drops.wanted_items;
+                        state.mining = drops.mining;
+                    }
+                    let paused = state.settings.values.mining_paused;
+                    let watching = state.mining.channel_id;
+                    for channel in &mut state.channels {
+                        channel.watching = !paused && Some(channel.id) == watching;
+                    }
+                    state.mining.state = if paused {
+                        MiningState::Paused
+                    } else if state.manual_mode.active {
+                        MiningState::ManualWatching
+                    } else {
+                        MiningState::Watching
+                    };
+                }
             }
             Command::ConfirmOAuth | Command::Refresh { .. } | Command::Shutdown => {}
         }
