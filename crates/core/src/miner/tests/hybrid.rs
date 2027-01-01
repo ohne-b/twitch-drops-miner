@@ -1,7 +1,7 @@
 use super::*;
 use crate::{dto::MiningState, twitch::channels::MAX_CHANNELS};
 
-async fn hybrid(miner: &mut Mining, pool: &PubSub) -> Settings {
+pub(super) async fn hybrid(miner: &mut Mining, pool: &PubSub) -> Settings {
     let settings = Settings::default()
         .patched(&json!({
             "games_to_watch": ["Rust"],

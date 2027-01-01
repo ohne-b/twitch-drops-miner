@@ -22,6 +22,7 @@ mod hybrid;
 mod inventory;
 mod lifecycle;
 mod manual;
+mod overlap;
 mod playback;
 mod progress;
 mod receipts;
