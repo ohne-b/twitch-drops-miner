@@ -251,7 +251,8 @@ embed it and run without a build tool/runtime companion. Production builds never
   Check the watch budget before offering a star, including on unselected games.
   Preview upcoming targets in the one-hour Up next window without watching early.
   Fall back to the normal queue when blocked, unavailable, expired or watch-complete.
-  A watch-complete prerequisite waits for claim evidence without reopening earlier steps.
+  While a completed prerequisite awaits claim evidence, keep the target behind ready
+  work in Up next without reopening earlier steps or adding streams to discovery.
   The saved pair stays inert until replaced, cleared or made eligible by new evidence.
 - `mining_priority_mode` defaults to `manual` and preserves the saved game order.
   `short_events` promotes active selected-game reward windows of at most 24 hours total;

@@ -982,13 +982,23 @@ pub fn wanted_items(
     let before = now + Duration::hours(1);
     let mut campaigns: Vec<_> = campaigns
         .iter()
-        .filter(|c| c.can_earn_within(settings, now, before))
-        .map(|c| (c.mining_priority(settings, now), c))
+        .filter_map(|c| {
+            if c.can_earn_within(settings, now, before) {
+                Some((c.mining_priority(settings, now), c))
+            } else if c.starts_at < before && c.has_pending_target(settings, now) {
+                // Keep the star visible while waiting for claim evidence, even
+                // when this campaign has no streams to discover or watch.
+                Some((MiningPriority::Unavailable, c))
+            } else {
+                None
+            }
+        })
         .collect();
     campaigns.sort_by_key(|(rank, _)| *rank);
     for (best, campaign) in campaigns {
         let policy = campaign.mining_policy_until(settings, now, before);
         let priorities = campaign.watch_priorities(settings, now, &policy);
+        let target = campaign.reward_target(settings);
         let mut ordered: Vec<_> = campaign
             .drops
             .iter()
@@ -997,6 +1007,8 @@ pub fn wanted_items(
                     && d.confirmed_minutes < d.required_minutes
                     && now < d.ends_at
                     && policy.mineable.contains(&d.id)
+                    && (best != MiningPriority::Unavailable
+                        || target == Some(d.id.as_str()) && d.starts_at < before)
             })
             .collect();
         ordered.sort_by_cached_key(|d| {
@@ -1525,6 +1537,37 @@ mod tests {
             assert_eq!(queue[0].campaigns[0].drops[0].id, "goal");
             c.drops[0].claimed = false;
         }
+    }
+
+    #[test]
+    fn reward_target_stays_visible_behind_other_games_while_waiting_for_a_claim() {
+        let settings = selected()
+            .patched(&json!({
+                "auto_claim_drops":false,
+                "reward_target":{"campaign_id":"other","drop_id":"goal"}
+            }))
+            .unwrap();
+        let mut other = campaign(vec![
+            timed_drop("earned", &[], 60),
+            raw_drop("goal", &["earned"]),
+        ]);
+        other.id = "other".into();
+        other.game.id = 2;
+        other.game.name = "Other".into();
+        assert!(!other.can_earn_within(&settings, now(), now() + Duration::hours(1)));
+        let mut campaigns = [other, campaign(vec![raw_drop("ready", &[])])];
+        let queue = wanted_items(&campaigns, &settings, now());
+        assert_eq!(queue[0].game_name, "Rust");
+        let blocked = &queue[1].campaigns[0].drops;
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(blocked[0].id, "goal");
+        assert_eq!(blocked[0].eligibility, Eligibility::Prerequisite);
+        assert!(!campaigns[0].can_mine(&settings, now()));
+        campaigns[0].drops[0].mark_claimed(now());
+        assert_eq!(
+            wanted_items(&campaigns, &settings, now())[0].game_name,
+            "Other"
+        );
     }
 
     #[test]
