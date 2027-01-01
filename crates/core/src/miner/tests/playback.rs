@@ -341,3 +341,32 @@ async fn pause_keeps_acknowledged_segments_but_retries_the_interrupted_request()
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     pool.close().await;
 }
+
+#[tokio::test]
+async fn mixed_case_login_keeps_the_acknowledged_broadcast_interval() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    miner.channels[0].identity.login = "Streamer".into();
+    let settings = select(&mut miner).await;
+    let channel = miner.watch_channel(&settings).unwrap().clone();
+    miner.playback = Playback::new(&channel);
+    let at = Instant::now();
+    miner
+        .complete(
+            Job::Watch {
+                channel: Box::new(channel),
+                result: Ok(true),
+                requested_at: at,
+                at,
+            },
+            &pool,
+        )
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        miner.reselect(&settings).await;
+        assert_eq!(miner.next_watch, at + WATCH_INTERVAL);
+        assert!(miner.playback.as_ref().unwrap().matches(&miner.channels[0]));
+    }
+    pool.close().await;
+}

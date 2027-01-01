@@ -372,12 +372,7 @@ impl Mining {
         );
         let next = selection.map(|(channel, _)| channel.identity.id);
         let broadcast = selection.and_then(|(channel, _)| channel.broadcast_id.as_ref());
-        let changed_broadcast = next != self.watching
-            || broadcast != self.watch_broadcast.as_ref()
-            || self
-                .playback
-                .as_ref()
-                .is_some_and(|state| selection.is_none_or(|(channel, _)| !state.matches(channel)));
+        let changed_broadcast = next != self.watching || broadcast != self.watch_broadcast.as_ref();
         let source = selection.map_or(Source::Drops, |(_, source)| source);
         if settings.watchtime() || source == Source::Streamers {
             // A late claim receipt stays durable but cannot gate a saved watch.
