@@ -307,7 +307,8 @@ async fn copying_preferences_preserves_target_pause_display_connection_and_claim
         .unwrap();
     let second = manager.account(&id).await.unwrap();
     second
-        .update_settings(json!({"mining_paused":true}))
+        .update_settings(json!({"mining_paused":true,"mining_mode":"watchtime",
+            "streamers_to_watch":[{"id":93,"login":"harbor","name":"Harbor"}]}))
         .await
         .unwrap();
     let result = manager
@@ -322,6 +323,18 @@ async fn copying_preferences_preserves_target_pause_display_connection_and_claim
     let settings = second.settings.read().await.clone();
     assert_eq!(settings.games_to_watch, ["Rust"]);
     assert!(settings.mining_paused && settings.auto_claim_drops);
+    assert!(settings.watchtime());
+    assert_eq!(settings.streamers_to_watch[0].id, 93);
+    assert!(!manager.primary.settings.read().await.watchtime());
+    assert!(
+        manager
+            .primary
+            .settings
+            .read()
+            .await
+            .streamers_to_watch
+            .is_empty()
+    );
     assert!(settings.skip_insufficient_time);
     assert!(!settings.inventory_list_view);
     assert!(settings.show_progress_time);
