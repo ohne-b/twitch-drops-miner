@@ -52,7 +52,12 @@ async fn watchtime_reorders_preempts_and_waits_without_falling_back_to_games() {
     miner.publish(&drops).await.unwrap();
     assert!(miner.app.snapshot.read().await.current_drop.is_some());
 
-    let mut settings = priorities();
+    let mut settings = priorities()
+        .patched(&json!({
+            "mining_priority_mode":"smart",
+            "reward_target":{"campaign_id":"one","drop_id":"drop-one"}
+        }))
+        .unwrap();
     save(&mut miner, &intent, &pool, &settings).await;
     assert!(miner.watching.is_none());
     assert!(miner.app.snapshot.read().await.channels.is_empty());
@@ -76,10 +81,13 @@ async fn watchtime_reorders_preempts_and_waits_without_falling_back_to_games() {
     }
     let previous = CancellationToken::new();
     miner.playback_cancel = Some(previous.clone());
+    // A saved Smart priority must not delay a Watchtime switch.
+    miner.next_watch = Instant::now() + WATCH_INTERVAL;
     settings.streamers_to_watch.reverse();
     save(&mut miner, &intent, &pool, &settings).await;
     assert!(previous.is_cancelled());
     assert_eq!(miner.watch_channel(&settings).unwrap().identity.id, 10);
+    assert!(miner.next_watch <= Instant::now());
     assert!(miner.refresh_channels.is_empty());
 
     miner.event(Event::Offline(10)).await.unwrap();
@@ -92,6 +100,7 @@ async fn watchtime_reorders_preempts_and_waits_without_falling_back_to_games() {
     finish_job(&mut miner, &pool).await;
     miner.reselect(&settings).await;
     assert_eq!(miner.watching, Some(10));
+    assert!(miner.next_watch <= Instant::now());
 
     settings.streamers_to_watch.remove(0);
     save(&mut miner, &intent, &pool, &settings).await;

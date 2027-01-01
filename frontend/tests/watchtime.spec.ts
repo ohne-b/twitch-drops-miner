@@ -17,6 +17,11 @@ for (const width of [1440, 320]) {
     request,
   }) => {
     await page.setViewportSize({ width, height: 900 });
+    const preferences = {
+      mining_priority_mode: 'smart',
+      reward_target: { campaign_id: 'campaign-1', drop_id: 'reward-2' },
+    };
+    expect((await request.post('/api/settings', { headers, data: preferences })).ok()).toBe(true);
     await page.route('**/api/accounts/primary/channels/search', (route) => {
       const { search } = route.request().postDataJSON();
       const json = [northwind, harbor, pinecrest]
@@ -111,7 +116,11 @@ for (const width of [1440, 320]) {
     await expect(page.getByRole('heading', { name: 'Up next' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Return to Auto Mode' })).toHaveCount(0);
     await expect(page).toHaveTitle('70% Rust - Drops Miner');
+    await expect(page.locator('#up-next-drop-campaign-1-reward-2')).toHaveAccessibleName(
+      /Targeted reward/,
+    );
     expect(await settings()).toMatchObject({
+      ...preferences,
       mining_mode: 'drops',
       games_to_watch: fixture.settings.games_to_watch,
       streamers_to_watch: [pinecrest, northwind],
