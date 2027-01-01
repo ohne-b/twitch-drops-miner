@@ -250,6 +250,7 @@ embed it and run without a build tool/runtime companion. Production builds never
   pause, manual channel, claim rules, filters, ignores and insufficient-time check.
   Check the watch budget before offering a star, including on unselected games.
   Preview upcoming targets in the one-hour Up next window without watching early.
+  Sort currently earnable campaigns before previews while preserving game grouping.
   Fall back to the normal queue when blocked, unavailable, expired or watch-complete.
   While a completed prerequisite awaits claim evidence, keep the target behind ready
   work in Up next without reopening earlier steps or adding streams to discovery.

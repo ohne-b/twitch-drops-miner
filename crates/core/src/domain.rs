@@ -994,7 +994,7 @@ pub fn wanted_items(
             }
         })
         .collect();
-    campaigns.sort_by_key(|(rank, _)| *rank);
+    campaigns.sort_by_cached_key(|(rank, c)| (!c.can_mine(settings, now), *rank));
     for (best, campaign) in campaigns {
         let policy = campaign.mining_policy_until(settings, now, before);
         let priorities = campaign.watch_priorities(settings, now, &policy);
@@ -1563,6 +1563,23 @@ mod tests {
         assert_eq!(blocked[0].id, "goal");
         assert_eq!(blocked[0].eligibility, Eligibility::Prerequisite);
         assert!(!campaigns[0].can_mine(&settings, now()));
+
+        // An unrelated preview in a higher saved game must not displace
+        // the game we can actually watch.
+        let settings = settings
+            .patched(&json!({"games_to_watch":["Other","Rust"]}))
+            .unwrap();
+        let mut future = campaigns[0].drops[1].clone();
+        future.id = "future".into();
+        future.prerequisites.clear();
+        future.starts_at = now() + Duration::minutes(30);
+        campaigns[0].drops.push(future);
+        assert!(campaigns[0].can_earn_within(&settings, now(), now() + Duration::hours(1)));
+        assert!(!campaigns[0].can_mine(&settings, now()));
+        let queue = wanted_items(&campaigns, &settings, now());
+        assert_eq!(queue[0].game_name, "Rust");
+        assert_eq!(queue[1].campaigns[0].drops.len(), 2);
+        assert_eq!(queue[1].saved_rank, Some(1));
         campaigns[0].drops[0].mark_claimed(now());
         assert_eq!(
             wanted_items(&campaigns, &settings, now())[0].game_name,
