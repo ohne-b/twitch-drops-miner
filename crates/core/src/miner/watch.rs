@@ -365,7 +365,11 @@ impl Mining {
             self.watch_started = Instant::now();
             self.watch_progress = None;
             self.watch_failures = 0;
-            self.next_watch = Instant::now();
+            // Confirmations can alternate the Smart leader every minute.
+            // Switching streams must not start another interval early.
+            if self.manual.is_some() || settings.mining_priority_mode != MiningPriorityMode::Smart {
+                self.next_watch = Instant::now();
+            }
             self.poll_at = None;
             self.last_progress = None;
             self.claim_wait = None;

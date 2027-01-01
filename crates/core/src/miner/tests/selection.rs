@@ -1,12 +1,9 @@
 use super::*;
 
-#[tokio::test]
-async fn reward_target_switches_games_without_overriding_manual_or_adding_the_game() {
-    let server = MockServer::start().await;
-    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
-    let original = select(&mut miner).await;
-    let mut campaign =
-        Campaign::parse(&campaign_json("extra"), &HashMap::new(), Utc::now()).unwrap();
+fn add_other_game(miner: &mut Mining) {
+    let mut campaign = miner.campaigns[0].clone();
+    campaign.id = "extra".into();
+    campaign.drops[0].id = "drop-extra".into();
     campaign.game.id = 2;
     campaign.game.name = "Other".into();
     let mut stream = miner.channels[0].clone();
@@ -14,6 +11,37 @@ async fn reward_target_switches_games_without_overriding_manual_or_adding_the_ga
     stream.game = Some(campaign.game.clone());
     miner.campaigns.push(campaign);
     miner.channels.push(stream);
+}
+
+#[tokio::test]
+async fn smart_priority_switches_preserve_the_beacon_interval() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    add_other_game(&mut miner);
+    let settings = Settings::default()
+        .patched(&json!({
+            "games_to_watch":["Rust","Other"], "mining_priority_mode":"smart"
+        }))
+        .unwrap();
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(10));
+    let due = Instant::now() + WATCH_INTERVAL;
+    miner.next_watch = due;
+    for (drop, next) in [("drop-one", 20), ("drop-extra", 10)] {
+        assert!(miner.confirm(drop, 13, &settings));
+        miner.reselect(&settings).await;
+        assert_eq!(miner.watching, Some(next));
+        assert_eq!(miner.next_watch, due);
+    }
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn reward_target_switches_games_without_overriding_manual_or_adding_the_game() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let original = select(&mut miner).await;
+    add_other_game(&mut miner);
     let settings = original
         .patched(&json!({"reward_target":{"campaign_id":"extra","drop_id":"drop-extra"}}))
         .unwrap();
