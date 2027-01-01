@@ -16,6 +16,7 @@ import {
   mdiClose,
   mdiMagnify,
   mdiImageOutline,
+  mdiAccountOutline,
   mdiAlertCircleOutline,
   mdiLoading,
   mdiInformationOutline,
@@ -190,17 +191,19 @@ export function Art({
   url,
   className = '',
   fit = 'cover',
+  avatar = false,
 }: {
   url?: string | null;
   className?: string;
   fit?: 'cover' | 'contain';
+  avatar?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
   const source = safeUrl(url?.replaceAll('{width}', '80').replaceAll('{height}', '112'));
   useEffect(() => setFailed(false), [url]);
   return (
     <span
-      className={`grid size-10 shrink-0 place-items-center overflow-hidden rounded bg-raised text-muted ${className}`}
+      className={`grid size-10 shrink-0 place-items-center overflow-hidden bg-raised text-muted ${avatar ? 'rounded-full' : 'rounded'} ${className}`}
     >
       {source && !failed ? (
         <img
@@ -211,7 +214,10 @@ export function Art({
           onError={() => setFailed(true)}
         />
       ) : (
-        <Icon className="mdi-icon" path={mdiImageOutline} />
+        <Icon
+          className={avatar ? 'size-1/2' : 'mdi-icon'}
+          path={avatar ? mdiAccountOutline : mdiImageOutline}
+        />
       )}
     </span>
   );

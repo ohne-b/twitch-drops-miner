@@ -3,6 +3,7 @@ import Watchtime from './Watchtime';
 import MiningPreferences from './MiningPreferences';
 import UpNext, { type useUpNextState } from './UpNext';
 import ChannelPicker from './ChannelPicker';
+import ChannelLink from './ChannelLink';
 import { CampaignLink } from '../campaigns/CampaignLink';
 import { Icon } from '@mdi/react';
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
@@ -132,15 +133,7 @@ function Drops({
   const watching = data.channels.find((channel) => channel.watching);
   const watchingLabel = watching && (
     <span>
-      {t('watching_now')}{' '}
-      <a
-        className="hover:underline"
-        href={`https://www.twitch.tv/${encodeURIComponent(watching.login || watching.name)}`}
-        target="_blank"
-        rel="noreferrer"
-      >
-        {watching.name}
-      </a>
+      {t('watching_now')} <ChannelLink channel={watching} className="" />
     </span>
   );
   const channels = data.channels
@@ -340,19 +333,9 @@ function Drops({
             )}
             {channels.slice(channelPage * 25, (channelPage + 1) * 25).map((channel) => (
               <div className="row flex-wrap sm:flex-nowrap" key={channel.id}>
-                <Art
-                  url={channel.avatar_url ?? channel.game_icon}
-                  className={channel.avatar_url ? 'rounded-full' : ''}
-                />
+                <Art url={channel.avatar_url ?? channel.game_icon} avatar={!!channel.avatar_url} />
                 <div className="min-w-0 flex-1">
-                  <a
-                    className="font-medium hover:underline"
-                    href={`https://www.twitch.tv/${encodeURIComponent(channel.login || channel.name)}`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    {channel.name}
-                  </a>
+                  <ChannelLink channel={channel} />
                   <p className="muted truncate">
                     {channel.online ? (
                       <>

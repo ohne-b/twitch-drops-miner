@@ -5,6 +5,7 @@ import { useT } from '../../shared/lib/i18n';
 import type { Streamer } from '../../shared/lib/types';
 import { Art, Empty, HelpButton } from '../../shared/ui';
 import ChannelPicker from './ChannelPicker';
+import ChannelLink from './ChannelLink';
 import { PriorityList } from './PriorityList';
 
 const maxStreamers = 199;
@@ -51,16 +52,9 @@ export default function Watchtime({
         </div>
         {watching ? (
           <div className="flex items-center gap-4">
-            <Art url={watching.avatar_url} className="size-14 rounded-full" />
+            <Art url={watching.avatar_url} className="size-14" avatar />
             <div className="min-w-0">
-              <a
-                className="text-lg font-semibold hover:underline"
-                href={`https://www.twitch.tv/${encodeURIComponent(watching.login || watching.name)}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {watching.name}
-              </a>
+              <ChannelLink channel={watching} className="text-lg font-semibold" />
               {watching.game && <p className="muted mt-1">{watching.game}</p>}
             </div>
           </div>
@@ -124,17 +118,10 @@ export default function Watchtime({
                 const current = item.id === watching?.id;
                 return (
                   <>
-                    <Art url={channel?.avatar_url} className="size-9 rounded-full" />
+                    <Art url={channel?.avatar_url} avatar />
                     <div className="min-w-0 flex-1 sm:flex sm:items-center sm:gap-3">
                       <div className="min-w-0 flex-1">
-                        <a
-                          className="font-medium hover:underline"
-                          href={`https://www.twitch.tv/${encodeURIComponent(channel?.login || item.login)}`}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          {channel?.name || item.name}
-                        </a>
+                        <ChannelLink channel={channel?.login ? channel : item} />
                         {channel?.online && channel.game && (
                           <p className="muted hidden truncate sm:block">{channel.game}</p>
                         )}
