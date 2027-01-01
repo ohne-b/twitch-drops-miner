@@ -483,19 +483,20 @@ impl Campaign {
         })
     }
 
-    fn priority_deadlines(
+    fn watch_priorities(
         &self,
         settings: &Settings,
         now: DateTime<Utc>,
         policy: &DropPolicy,
     ) -> HashMap<String, WatchPriority> {
+        let position = settings.game_priority(Some(&self.game.name));
         if settings.mining_priority_mode == MiningPriorityMode::Manual
-            || !settings.selected(&self.game.name)
+            || position == usize::MAX
             || !self.active(now)
         {
             return HashMap::new();
         }
-        policy.watch_deadlines(&self.drops, now, |drop| {
+        policy.watch_priorities(&self.drops, now, |drop| {
             let start = self.starts_at.max(drop.starts_at);
             let end = self.ends_at.min(drop.ends_at);
             (start <= now
@@ -503,7 +504,7 @@ impl Campaign {
                 && self.wanted_drop(drop, settings)
                 && (settings.mining_priority_mode == MiningPriorityMode::EndingSoonest
                     || end - start <= Duration::hours(24)))
-            .then_some(end)
+            .then_some((MiningPriority::Deadline(end, position), end))
         })
     }
 
@@ -511,10 +512,10 @@ impl Campaign {
         &self,
         now: DateTime<Utc>,
         policy: &DropPolicy,
-        deadlines: &'a HashMap<String, WatchPriority>,
+        priorities: &'a HashMap<String, WatchPriority>,
     ) -> impl Iterator<Item = &'a WatchPriority> + Clone {
         self.drops.iter().filter_map(move |drop| {
-            let priority = deadlines.get(&drop.id)?;
+            let priority = priorities.get(&drop.id)?;
             self.drop_eligible(drop, policy, now, now + Duration::nanoseconds(1))
                 .then_some(priority)
         })
@@ -527,13 +528,13 @@ impl Campaign {
         }
         if settings.mining_priority_mode != MiningPriorityMode::Manual {
             let policy = self.mining_policy(settings, now);
-            let deadlines = self.priority_deadlines(settings, now, &policy);
-            if let Some(deadline) = self
-                .eligible_priorities(now, &policy, &deadlines)
-                .map(|p| p.deadline)
+            let priorities = self.watch_priorities(settings, now, &policy);
+            if let Some(rank) = self
+                .eligible_priorities(now, &policy, &priorities)
+                .map(|p| p.rank)
                 .min()
             {
-                return MiningPriority::Deadline(deadline, priority);
+                return rank;
             }
         }
         MiningPriority::Selected(priority)
@@ -647,16 +648,16 @@ impl Campaign {
 
     pub fn first_drop(&self, settings: &Settings, now: DateTime<Utc>) -> Option<&Drop> {
         let policy = self.mining_policy(settings, now);
-        let deadlines = self.priority_deadlines(settings, now, &policy);
+        let priorities = self.watch_priorities(settings, now, &policy);
         self.drops
             .iter()
             .filter(|d| self.drop_eligible(d, &policy, now, now + Duration::nanoseconds(1)))
             .min_by_key(|d| {
                 (
-                    deadlines
+                    priorities
                         .get(&d.id)
-                        .map(|priority| priority.deadline)
-                        .unwrap_or(DateTime::<Utc>::MAX_UTC),
+                        .map(|priority| priority.rank)
+                        .unwrap_or(MiningPriority::Unavailable),
                     d.remaining_minutes(),
                 )
             })
@@ -724,8 +725,8 @@ impl Campaign {
             return PriorityContext::default();
         }
         let policy = self.mining_policy(settings, now);
-        let deadlines = self.priority_deadlines(settings, now, &policy);
-        self.priority_context_for(settings, now, &policy, &deadlines)
+        let priorities = self.watch_priorities(settings, now, &policy);
+        self.priority_context_for(settings, now, &policy, &priorities)
     }
 
     fn priority_context_for(
@@ -733,7 +734,7 @@ impl Campaign {
         settings: &Settings,
         now: DateTime<Utc>,
         policy: &DropPolicy,
-        deadlines: &HashMap<String, WatchPriority>,
+        priorities: &HashMap<String, WatchPriority>,
     ) -> PriorityContext {
         if !settings.selected(&self.game.name) {
             return PriorityContext {
@@ -745,15 +746,15 @@ impl Campaign {
                 ..Default::default()
             };
         }
-        if deadlines.is_empty() {
+        if priorities.is_empty() {
             return PriorityContext::default();
         }
-        let eligible = self.eligible_priorities(now, policy, deadlines);
-        let Some(deadline) = eligible.clone().map(|p| p.deadline).min() else {
+        let eligible = self.eligible_priorities(now, policy, priorities);
+        let Some(best) = eligible.clone().min_by_key(|p| (p.rank, p.deadline)) else {
             return PriorityContext::default();
         };
         let mut target_ids: Vec<_> = eligible
-            .filter(|p| p.deadline == deadline)
+            .filter(|p| p.rank == best.rank)
             .flat_map(|p| p.targets.iter().cloned())
             .collect();
         target_ids.sort();
@@ -764,7 +765,7 @@ impl Campaign {
             } else {
                 PriorityReason::EndingSoonest
             },
-            deadline: Some(deadline),
+            deadline: Some(best.deadline),
             target_ids,
         }
     }
@@ -772,7 +773,7 @@ impl Campaign {
     pub fn view(&self, settings: &Settings, now: DateTime<Utc>) -> CampaignView {
         let policy = self.policy(settings);
         let mining_policy = self.mining_policy(settings, now);
-        let deadlines = self.priority_deadlines(settings, now, &mining_policy);
+        let priorities = self.watch_priorities(settings, now, &mining_policy);
         let drops: Vec<_> = self
             .drops
             .iter()
@@ -786,7 +787,7 @@ impl Campaign {
                     prerequisites: drop.prerequisites.clone(),
                     effective_starts_at: Some(self.starts_at.max(drop.starts_at)),
                     effective_ends_at: Some(self.ends_at.min(drop.ends_at)),
-                    priority_deadline: deadlines.get(&drop.id).map(|priority| priority.deadline),
+                    priority_deadline: priorities.get(&drop.id).map(|priority| priority.deadline),
                     id: drop.id.clone(),
                     name: drop.name.clone(),
                     current_minutes: drop.current_minutes(),
@@ -824,7 +825,7 @@ impl Campaign {
                 .iter()
                 .position(|game| crate::config::fold(game) == crate::config::fold(&self.game.name))
                 .map(|rank| rank + 1),
-            priority: self.priority_context_for(settings, now, &mining_policy, &deadlines),
+            priority: self.priority_context_for(settings, now, &mining_policy, &priorities),
             allowed_channels: self
                 .allowed_channels
                 .iter()
@@ -901,7 +902,7 @@ pub fn wanted_items(
     campaigns.sort_by_cached_key(|c| c.mining_priority(settings, now));
     for campaign in campaigns {
         let policy = campaign.mining_policy(settings, now);
-        let deadlines = campaign.priority_deadlines(settings, now, &policy);
+        let priorities = campaign.watch_priorities(settings, now, &policy);
         let mut ordered: Vec<_> = campaign
             .drops
             .iter()
@@ -913,10 +914,10 @@ pub fn wanted_items(
             })
             .collect();
         ordered.sort_by_key(|d| {
-            let deadline = deadlines.get(&d.id).map(|priority| priority.deadline);
+            let rank = priorities.get(&d.id).map(|priority| priority.rank);
             (
-                deadline.unwrap_or(DateTime::<Utc>::MAX_UTC),
-                deadline.is_some()
+                rank.unwrap_or(MiningPriority::Unavailable),
+                rank.is_some()
                     && !campaign.drop_eligible(d, &policy, now, now + Duration::nanoseconds(1)),
             )
         });
@@ -932,7 +933,7 @@ pub fn wanted_items(
                     starts_at: Some(campaign.starts_at.max(d.starts_at)),
                     ends_at: Some(campaign.ends_at.min(d.ends_at)),
                     prerequisites: d.prerequisites.clone(),
-                    priority_deadline: deadlines.get(&d.id).map(|priority| priority.deadline),
+                    priority_deadline: priorities.get(&d.id).map(|priority| priority.deadline),
                     name: d.name.clone(),
                     benefits: benefits.iter().map(|b| b.name.clone()).collect(),
                     image_url: benefits
@@ -947,7 +948,7 @@ pub fn wanted_items(
             continue;
         }
         let entry = WantedCampaign {
-            priority: campaign.priority_context_for(settings, now, &policy, &deadlines),
+            priority: campaign.priority_context_for(settings, now, &policy, &priorities),
             id: campaign.id.clone(),
             name: campaign.name.clone(),
             url: campaign.url(),

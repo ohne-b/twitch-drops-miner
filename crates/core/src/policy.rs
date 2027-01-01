@@ -4,7 +4,7 @@ use chrono::{DateTime, Duration, Utc};
 
 use crate::{
     config::fold,
-    domain::{Campaign, Drop},
+    domain::{Campaign, Drop, MiningPriority},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +45,7 @@ pub struct DropPolicy {
 }
 
 pub struct WatchPriority {
+    pub rank: MiningPriority,
     pub deadline: DateTime<Utc>,
     pub targets: Vec<String>,
 }
@@ -229,11 +230,11 @@ impl DropPolicy {
         }
     }
 
-    pub fn watch_deadlines(
+    pub fn watch_priorities(
         &self,
         drops: &[Drop],
         now: DateTime<Utc>,
-        target_deadline: impl Fn(&Drop) -> Option<DateTime<Utc>>,
+        target_priority: impl Fn(&Drop) -> Option<(MiningPriority, DateTime<Utc>)>,
     ) -> HashMap<String, WatchPriority> {
         let by_id: HashMap<_, _> = drops.iter().map(|d| (d.id.as_str(), d)).collect();
         let mut available = HashMap::new();
@@ -256,18 +257,19 @@ impl DropPolicy {
                 available.insert(drop.id.as_str(), start);
             }
         }
-        let mut deadlines = HashMap::new();
+        let mut priorities = HashMap::new();
         for drop in drops {
             if self.mineable.contains(&drop.id)
                 && drop.confirmed_minutes < drop.required_minutes
-                && let Some(end) = target_deadline(drop)
+                && let Some((rank, end)) = target_priority(drop)
                 && available
                     .get(drop.id.as_str())
                     .is_some_and(|start| *start < end)
             {
-                deadlines.insert(
+                priorities.insert(
                     drop.id.clone(),
                     WatchPriority {
+                        rank,
                         deadline: end,
                         targets: vec![drop.id.clone()],
                     },
@@ -277,8 +279,9 @@ impl DropPolicy {
         // Dependents come first here: propagate the earliest target deadline
         // through shared prerequisites once, without recursion or per-target walks.
         for id in self.prerequisite_order.iter().rev() {
-            if let Some(priority) = deadlines.get(id) {
+            if let Some(priority) = priorities.get(id) {
                 let end = priority.deadline;
+                let rank = priority.rank;
                 let targets = priority.targets.clone();
                 for parent in &by_id[id.as_str()].prerequisites {
                     let drop = by_id[parent.as_str()];
@@ -286,13 +289,21 @@ impl DropPolicy {
                         continue;
                     }
                     let end = end.min(drop.ends_at);
-                    deadlines
+                    let rank = match rank {
+                        MiningPriority::Deadline(at, position) => {
+                            MiningPriority::Deadline(at.min(end), position)
+                        }
+                        other => other,
+                    };
+                    priorities
                         .entry(parent.clone())
                         .and_modify(|priority| {
-                            if end < priority.deadline {
+                            if rank < priority.rank {
+                                priority.rank = rank;
                                 priority.deadline = end;
                                 priority.targets = targets.clone();
-                            } else if end == priority.deadline {
+                            } else if rank == priority.rank {
+                                priority.deadline = priority.deadline.min(end);
                                 for target in &targets {
                                     if !priority.targets.contains(target) {
                                         priority.targets.push(target.clone());
@@ -301,13 +312,14 @@ impl DropPolicy {
                             }
                         })
                         .or_insert_with(|| WatchPriority {
+                            rank,
                             deadline: end,
                             targets: targets.clone(),
                         });
                 }
             }
         }
-        deadlines
+        priorities
     }
 
     pub fn remaining_minutes(&self) -> u32 {
