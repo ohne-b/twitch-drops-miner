@@ -75,7 +75,7 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
               type="button"
               aria-pressed={mode === value}
               disabled={!connected || (switching && !autosave.error)}
-              className="min-h-11 rounded border border-transparent px-2 text-[13px] font-medium text-muted transition-colors hover:text-soft aria-pressed:bg-hover aria-pressed:text-text sm:px-3 md:min-h-[30px]"
+              className="relative min-h-7 rounded border border-transparent px-2 text-[13px] font-medium text-muted transition-colors before:absolute before:inset-x-0 before:-inset-y-[9px] hover:text-soft aria-pressed:bg-hover aria-pressed:text-text sm:px-3 md:min-h-[30px] md:before:hidden"
               onClick={() => {
                 if (value !== mode || switching) autosave.change('mining_mode', value);
               }}

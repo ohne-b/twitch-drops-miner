@@ -40,6 +40,21 @@ for (const width of [1440, 320]) {
     const watching = page.getByRole('region', { name: 'Now watching' }).getByRole('link');
     const settings = async () => (await request.get('/api/settings')).json();
     await expect(drops).toHaveAttribute('aria-pressed', 'true');
+    if (width === 320) {
+      expect((await mode.boundingBox())!.height).toBeLessThanOrEqual(36);
+      for (const button of [drops, watchtime]) {
+        expect(
+          await button.evaluate((element) => {
+            const box = element.getBoundingClientRect();
+            const x = box.left + box.width / 2;
+            const middle = box.top + box.height / 2;
+            return [-21, 21].every(
+              (offset) => document.elementFromPoint(x, middle + offset) === element,
+            );
+          }),
+        ).toBe(true);
+      }
+    }
     await page.getByRole('button', { name: 'Watch harbor', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Return to Auto Mode' })).toBeVisible();
     await watchtime.click();
