@@ -144,15 +144,18 @@ impl Mining {
                 }
                 self.refresh_channels.remove(&id);
             }
-            Event::Changed(id) => {
+            Event::Changed(id) | Event::StreamUp(id) => {
                 self.channel_events.insert(id, Instant::now());
-                self.beacon_events.insert(id, Instant::now());
                 if let Some(channel) = self.channels.iter_mut().find(|c| c.identity.id == id) {
-                    // The old category is no longer evidence of eligibility.
-                    channel.broadcast_id = None;
+                    // A title or category edit cannot invalidate a live Watchtime
+                    // broadcast. A new stream still needs its own broadcast ID.
+                    if self.mode == MiningMode::Drops || matches!(event, Event::StreamUp(_)) {
+                        self.beacon_events.insert(id, Instant::now());
+                        channel.broadcast_id = None;
+                        channel.drops_enabled = false;
+                        channel.beacon_url = None;
+                    }
                     channel.game = None;
-                    channel.drops_enabled = false;
-                    channel.beacon_url = None;
                     self.publish = true;
                     self.refresh_channels
                         .insert(id, Instant::now() + CHANNEL_DELAY);

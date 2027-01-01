@@ -85,7 +85,7 @@ async fn watchtime_reorders_preempts_and_waits_without_falling_back_to_games() {
     miner.event(Event::Offline(10)).await.unwrap();
     miner.reselect(&settings).await;
     assert_eq!(miner.watching, Some(20));
-    miner.event(Event::Changed(10)).await.unwrap();
+    miner.event(Event::StreamUp(10)).await.unwrap();
     miner.refresh_channels.insert(10, Instant::now());
     miner.next_watch = Instant::now() + WATCH_INTERVAL;
     miner.schedule(&settings).await;
@@ -255,5 +255,41 @@ async fn switching_modes_discards_late_directory_manual_and_streamer_results() {
     assert!(miner.channels.is_empty() && miner.channels_dirty);
     assert!(miner.manual.is_none() && miner.watching.is_none());
     assert!(miner.app.snapshot.read().await.current_drop.is_none());
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn metadata_changes_keep_the_top_live_broadcast_even_when_refresh_fails() {
+    let server = MockServer::start().await;
+    gql_mock(&server, live_stream).await;
+    let (_dir, mut miner, intent, mut pool) = miner(&server).await;
+    let settings = priorities();
+    save(&mut miner, &intent, &pool, &settings).await;
+    miner.schedule(&settings).await;
+    finish_job(&mut miner, &pool).await;
+    miner.reselect(&settings).await;
+    let started = miner.watch_started;
+    miner.channels[0].beacon_url = Some(format!("{}/watch", server.uri()).parse().unwrap());
+    miner.event(Event::Changed(20)).await.unwrap();
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(20));
+    assert!(miner.refresh_channels.contains_key(&20));
+    miner
+        .complete(
+            Job::Streamers {
+                ids: vec![20],
+                requested_at: Instant::now(),
+                result: Err(TwitchError::Network),
+            },
+            &pool,
+        )
+        .await
+        .unwrap();
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watch_started, started);
+    assert!(miner.watch_channel(&settings).unwrap().beacon_url.is_some());
+    miner.event(Event::Offline(20)).await.unwrap();
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(10));
     pool.close().await;
 }

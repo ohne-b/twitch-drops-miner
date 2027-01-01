@@ -174,6 +174,7 @@ pub enum Event {
     Notification(String),
     Offline(u64),
     Changed(u64),
+    StreamUp(u64),
     Viewers { id: u64, count: u64 },
     Unauthorized,
 }
@@ -437,8 +438,8 @@ fn parse_event(topic: &str, value: &Value) -> Option<Event> {
             ))
         }
         ("video-playback-by-id", "stream-down") => Some(Event::Offline(id)),
-        ("video-playback-by-id", "stream-up")
-        | ("broadcast-settings-update", "broadcast_settings_update") => Some(Event::Changed(id)),
+        ("video-playback-by-id", "stream-up") => Some(Event::StreamUp(id)),
+        ("broadcast-settings-update", "broadcast_settings_update") => Some(Event::Changed(id)),
         ("video-playback-by-id", "viewcount") => Some(Event::Viewers {
             id,
             count: number(&value["viewers"])?,
