@@ -105,13 +105,18 @@ impl TwitchClient {
             .iter()
             .map(|channel| Operation::StreamInfo.request(json!({"channel":channel.identity.login})))
             .collect();
-        let responses = self.batch(queries).await?;
+        let responses = self
+            .batch_with_policy(queries, super::BatchPolicy::IndependentStreams)
+            .await?;
         // A resolver failure is neither offline evidence nor a reason to discard
         // live neighbors. The worker backs off only the missing identities.
         Ok(channels
             .iter()
             .zip(responses)
             .filter_map(|(channel, response)| {
+                if response.is_null() {
+                    return None;
+                }
                 let fresh = stream_info(channel.identity.login.clone(), &response).ok()?;
                 Some(
                     fresh
@@ -685,6 +690,38 @@ mod tests {
             requests[0].body_json::<Vec<Value>>().unwrap().len(),
             STREAMER_BATCH
         );
+    }
+
+    #[tokio::test]
+    async fn watchtime_isolates_graphql_failures_but_propagates_authentication() {
+        for unauthorized in [false, true] {
+            let server = MockServer::start().await;
+            gql_mock(&server, move |query| {
+                match query["variables"]["channel"].as_str().unwrap() {
+                    "unknown" => json!({"errors":[{"message":"resolver failed"}]}),
+                    "slow" => json!({"errors":[{"message":"service timeout"}]}),
+                    _ if unauthorized => {
+                        json!({"errors":[{"message":"resolver failed"},{"message":"Unauthorized"}]})
+                    }
+                    _ => json!({"data":{"user":{"id":"3","stream":{"id":"live"}}}}),
+                }
+            })
+            .await;
+            let client = TwitchClient::new(Arc::new(http(&server)), &session());
+            let mut candidates = [channel(1), channel(2), channel(3)];
+            candidates[0].identity.login = "unknown".into();
+            candidates[1].identity.login = "slow".into();
+            let result = client.streamer_updates(&candidates).await;
+            if unauthorized {
+                assert_eq!(result.unwrap_err(), TwitchError::Unauthorized);
+            } else {
+                let updates = result.unwrap();
+                assert_eq!(updates.len(), 1);
+                assert_eq!(updates[0].identity.id, 3);
+                assert!(updates[0].online());
+            }
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        }
     }
 
     #[test]

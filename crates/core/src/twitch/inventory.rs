@@ -103,11 +103,20 @@ impl TwitchClient {
     }
 
     pub(crate) async fn batch(&self, queries: Vec<Value>) -> Result<Vec<Value>, TwitchError> {
+        self.batch_with_policy(queries, super::BatchPolicy::Strict)
+            .await
+    }
+
+    pub(super) async fn batch_with_policy(
+        &self,
+        queries: Vec<Value>,
+        policy: super::BatchPolicy,
+    ) -> Result<Vec<Value>, TwitchError> {
         if queries.is_empty() {
             return Ok(vec![]);
         }
         let expected = queries.len();
-        let response = self.gql(Value::Array(queries)).await?;
+        let response = self.gql_response(Value::Array(queries), policy).await?;
         match response {
             Value::Array(values) if values.len() == expected => Ok(values),
             Value::Object(_) if expected == 1 => Ok(vec![response]),

@@ -532,6 +532,12 @@ pub(crate) fn success(status: StatusCode) -> Result<(), TwitchError> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum BatchPolicy {
+    Strict,
+    IndependentStreams,
+}
+
 #[derive(Clone)]
 pub struct TwitchClient {
     pub http: Arc<TwitchHttp>,
@@ -557,8 +563,16 @@ impl TwitchClient {
         &self.access_token
     }
 
-    #[tracing::instrument(skip_all, fields(operation = diagnostics::operation(&operation)))]
     pub async fn gql(&self, operation: Value) -> Result<Value, TwitchError> {
+        self.gql_response(operation, BatchPolicy::Strict).await
+    }
+
+    #[tracing::instrument(skip_all, fields(operation = diagnostics::operation(&operation)))]
+    async fn gql_response(
+        &self,
+        operation: Value,
+        policy: BatchPolicy,
+    ) -> Result<Value, TwitchError> {
         let _permit = tokio::select! {biased;
             _=self.http.cancel.cancelled()=>return Err(TwitchError::Cancelled),
             permit=self.http.concurrent.acquire()=>permit.map_err(|_|TwitchError::Cancelled)?,
@@ -610,7 +624,15 @@ impl TwitchClient {
                         }
                         reported += 1;
                     }
-                    retry |= gql_errors(item, attempt)?;
+                    match (policy, gql_errors(item, attempt)) {
+                        // Watchtime retries only unresolved IDs in the worker. A
+                        // single unavailable streamer must not delay live neighbors.
+                        (
+                            BatchPolicy::IndependentStreams,
+                            Ok(true) | Err(TwitchError::GraphQl | TwitchError::InvalidResponse),
+                        ) => *item = Value::Null,
+                        (_, result) => retry |= result?,
+                    }
                 }
                 if reported > 4 {
                     tracing::warn!(
@@ -642,16 +664,23 @@ fn gql_errors(response: &mut Value, attempt: u32) -> Result<bool, TwitchError> {
             Some(response),
         ));
     }
+    let errors = response["errors"].as_array().cloned().unwrap_or_default();
+    if errors.iter().any(|error| {
+        matches!(
+            error["message"].as_str(),
+            Some(
+                "Unauthorized" | "unauthorized" | "authentication required" | "invalid oauth token"
+            )
+        )
+    }) {
+        return Err(TwitchError::Unauthorized);
+    }
     if response.get("error").is_some() {
         return Err(TwitchError::GraphQl);
     }
-    let errors = response["errors"].as_array().cloned().unwrap_or_default();
     let mut retry = false;
     for error in errors {
         match error["message"].as_str().unwrap_or_default() {
-            "Unauthorized" | "unauthorized" | "authentication required" | "invalid oauth token" => {
-                return Err(TwitchError::Unauthorized);
-            }
             "service error" | "PersistedQueryNotFound" if attempt == 0 => retry = true,
             "service timeout" | "service unavailable" | "context deadline exceeded"
                 if attempt < 4 =>
