@@ -164,6 +164,38 @@ async fn inventory_publication_cannot_restore_a_removed_streamer_before_channel_
 }
 
 #[tokio::test]
+async fn accepted_drop_claim_finishes_after_switching_to_watchtime() {
+    let server = MockServer::start().await;
+    gql_mock(&server, |query| {
+        if query["operationName"] == "DropsPage_ClaimDropRewards" {
+            return json!({"data":{"claimDropRewards":{"status":"ELIGIBLE_FOR_ALL"}}});
+        }
+        live_stream(query)
+    })
+    .await;
+    let (dir, mut miner, intent, mut pool) = miner(&server).await;
+    let drops = select(&mut miner).await;
+    miner.campaigns[0].drops[0].claim_id = Some("earned-instance".into());
+    miner.schedule(&drops).await;
+    assert!(miner.busy.contains(&JobKind::Claim));
+
+    let settings = priorities();
+    save(&mut miner, &intent, &pool, &settings).await;
+    finish_job(&mut miner, &pool).await;
+    assert!(miner.campaigns[0].drops[0].claimed);
+    assert_eq!(History::load(dir.path()).total(), 1);
+    assert!(miner.journal.lock().await.pending(42).is_empty());
+
+    miner.reselect(&settings).await;
+    miner.schedule(&settings).await;
+    finish_job(&mut miner, &pool).await;
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watch_channel(&settings).unwrap().identity.id, 20);
+    assert!(miner.claim_wait.is_none() && miner.poll_at.is_none());
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn watchtime_reuses_beacons_without_polling_or_estimating_drops_and_respects_pause() {
     let server = MockServer::start().await;
     gql_mock(&server, live_stream).await;
