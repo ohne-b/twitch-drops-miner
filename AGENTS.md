@@ -248,6 +248,7 @@ embed it and run without a build tool/runtime companion. Production builds never
   in batches of 20 with a 30-second timeout. Recheck every five minutes even if inventory
   fails. Keep live broadcasts through metadata changes. Process the oldest due checks
   first, retry unresolved rows independently and propagate authentication failures.
+  Wait for pending streamer checks to settle before reporting recovery in Activity.
   Reuse playback, beacons and pause.
   Keep inventory, PubSub account evidence and enabled claims running. Watchtime never
   estimates or polls for Drop progress, displays a reward, connects to chat or promises
@@ -367,7 +368,9 @@ embed it and run without a build tool/runtime companion. Production builds never
   Keep signed URLs/tokens out of logs, snapshots and storage. Retain successful segment checks
   across same-broadcast metadata refreshes; reset on stream/selection/network generation changes.
   Own and cancel playback work on pause, deselection, offline/changed streams, cache clear and
-  shutdown. Manual timers and shared watch eligibility still apply. Playback acknowledgements
+  shutdown. Recheck saved settings after publication before scheduling a watch. A new
+  broadcast on the same channel cancels old beacons and resets the failure count and deadlines.
+  Manual timers and shared watch eligibility still apply. Playback acknowledgements
   never confirm or estimate minutes, accelerate beacon/progress polling or imply claim success.
   Confirm via PubSub or CurrentDrop, distinguish
   estimates, and recover at 15 unconfirmed estimates. Only currently eligible drop progress
@@ -751,7 +754,8 @@ embed it and run without a build tool/runtime companion. Production builds never
   worker publishes its resumed state. Never combine resumed settings with a paused subtitle.
   Browser titles show confirmed percentage and game, or Paused/Idle/Disconnected, separated
   from Drops Miner by a hyphen. Never use estimates or invent unknown progress.
-- Mining has a per-account Drops / Watchtime control beside the heading. Wait for the
+- Mining has a per-account Drops / Watchtime control beside the heading. Keep it compact
+  on phones with a 44px touch target extending beyond the visible switch. Wait for the
   account publication before switching views. Watchtime shows Now watching and one saved
   list with live/offline or unknown status. Use the existing channel search and shared
   pointer, touch and keyboard ordering controls. Game actions still edit Drops preferences.
