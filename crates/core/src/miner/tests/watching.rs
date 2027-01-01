@@ -414,7 +414,10 @@ async fn watch_cache_changes_preserve_overlapping_stream_metadata_in_both_comple
             assert_eq!(current.game, fresh.game, "{change}");
             assert_eq!(current.drops_enabled, fresh.drops_enabled, "{change}");
             assert!(current.beacon_url.is_none(), "{change}");
-            assert_eq!(miner.watch_failures, 1, "{change}");
+            // Metadata edits preserve the failure. A different or ended
+            // broadcast cannot carry it into the next watch.
+            let same_broadcast = !matches!(change, "offline" | "broadcast");
+            assert_eq!(miner.watch_failures, u8::from(same_broadcast), "{change}");
             pool.close().await;
         }
     }
