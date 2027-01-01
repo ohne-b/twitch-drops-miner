@@ -248,7 +248,10 @@ embed it and run without a build tool/runtime companion. Production builds never
   null clears it. During its active window, prioritize that reward and its required branch
   ahead of other automatic work, even from an unselected game. Preserve the saved games,
   pause, manual channel, claim rules, filters, ignores and insufficient-time check.
+  Check the watch budget before offering a star, including on unselected games.
+  Preview upcoming targets in the one-hour Up next window without watching early.
   Fall back to the normal queue when blocked, unavailable, expired or watch-complete.
+  A watch-complete prerequisite waits for claim evidence without reopening earlier steps.
   The saved pair stays inert until replaced, cleared or made eligible by new evidence.
 - `mining_priority_mode` defaults to `manual` and preserves the saved game order.
   `short_events` promotes active selected-game reward windows of at most 24 hours total;
@@ -258,8 +261,9 @@ embed it and run without a build tool/runtime companion. Production builds never
   deadline, subtracting remaining watch minutes at each step using confirmed progress
   only. Budget full time for unknown counters. Cap each step by its own expiry, let
   parallel paths overlap and break ties by saved order. Keep actual deadlines in the UI.
-  Refresh potentially truncated discovery on confirmed rank changes and recheck channels
-  when a claim can unlock a dependent. Preserve equal-priority watching. Required earnable
+  Preserve the watch interval across Smart priority switches. Refresh potentially truncated
+  discovery on rank changes or direct claims. Recheck channels when progress makes a
+  skipped game eligible or a claim unlocks a dependent. Preserve equal-priority watching. Required earnable
   prerequisites inherit target deadlines bounded by their own expiry. Impossible, ignored
   or filtered target branches cannot boost unrelated rewards. Only confirmed completion
   ends a boost without a claim. These modes do not guarantee completion, reorder saved games,
