@@ -69,6 +69,52 @@ async fn reward_target_switches_games_without_overriding_manual_or_adding_the_ga
 }
 
 #[tokio::test]
+async fn reward_target_rediscovers_a_skipped_game_when_confirmed_progress_makes_it_fit() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let original = select(&mut miner).await;
+    add_other_game(&mut miner);
+    miner.channels.pop();
+    miner.campaigns[1].drops[0].ends_at = Utc::now() + chrono::Duration::minutes(40);
+    let settings = original
+        .patched(&json!({
+            "skip_insufficient_time":true,
+            "reward_target":{"campaign_id":"extra","drop_id":"drop-extra"}
+        }))
+        .unwrap();
+    assert!(!miner.campaigns[1].can_mine(&settings, Utc::now()));
+    assert!(miner.confirm("drop-extra", 30, &settings));
+    assert!(miner.campaigns[1].can_mine(&settings, Utc::now()));
+    assert!(miner.channels_dirty);
+    miner.channels_dirty = false;
+    assert!(miner.confirm("drop-extra", 30, &settings));
+    assert!(!miner.channels_dirty);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn reward_target_rediscovers_the_saved_queue_after_a_direct_claim() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let original = select(&mut miner).await;
+    add_other_game(&mut miner);
+    let settings = original
+        .patched(&json!({"reward_target":{"campaign_id":"extra","drop_id":"drop-extra"}}))
+        .unwrap();
+    miner.channels = vec![miner.channels[1].clone(); crate::twitch::channels::MAX_CHANNELS];
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(20));
+    miner
+        .complete_claim("drop-extra".into(), Utc::now(), false, Instant::now())
+        .await
+        .unwrap();
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, None);
+    assert!(miner.channels_dirty);
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn reward_target_rediscovers_streams_when_a_claim_unlocks_the_only_reward() {
     let server = MockServer::start().await;
     let (_dir, mut miner, _intent, mut pool) = miner(&server).await;

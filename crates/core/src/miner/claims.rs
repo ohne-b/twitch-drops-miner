@@ -67,6 +67,7 @@ impl Mining {
         use crate::app::activity::{ActivityEvent, Category, Severity};
 
         self.recover_claims(&HashMap::new()).await?;
+        let truncated = self.discovery_may_be_truncated();
         for campaign in &mut self.campaigns {
             let Some(index) = campaign.drops.iter().position(|drop| drop.id == id) else {
                 continue;
@@ -79,13 +80,13 @@ impl Mining {
                 campaign.drops[index].mark_claimed(attempted_at);
             }
             let drop = &campaign.drops[index];
-            // Waiting for this claim may have left the next reward without
-            // any channels in the last discovery pass.
+            // A claim can arrive before final progress or unlock a new branch.
             if drop.claimed
-                && campaign
-                    .drops
-                    .iter()
-                    .any(|d| !d.claimed && d.prerequisites.contains(&id))
+                && (truncated
+                    || campaign
+                        .drops
+                        .iter()
+                        .any(|d| !d.claimed && d.prerequisites.contains(&id)))
             {
                 self.channels_dirty = true;
             }

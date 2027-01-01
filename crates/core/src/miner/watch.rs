@@ -1,5 +1,5 @@
 use super::*;
-use crate::{config::MiningPriorityMode, twitch::channels::MAX_CHANNELS};
+use crate::config::MiningPriorityMode;
 
 pub(super) struct WatchProgress {
     drop_id: String,
@@ -184,12 +184,16 @@ impl Mining {
         let eligible = self
             .watching
             .is_some_and(|channel| self.progress_eligible(id, channel, settings));
-        if let Some(drop) = self
+        let truncated = self.discovery_may_be_truncated();
+        if let Some((campaign, index)) = self
             .campaigns
             .iter_mut()
-            .flat_map(|c| &mut c.drops)
-            .find(|d| d.id == id)
+            .find_map(|c| c.drops.iter().position(|d| d.id == id).map(|i| (c, i)))
         {
+            let now = Utc::now();
+            let was_ineligible =
+                settings.skip_insufficient_time && !campaign.can_mine(settings, now);
+            let drop = &mut campaign.drops[index];
             // Delayed progress cannot undo confirmed completion or restore an old card.
             let previous_report = drop.reported_minutes.unwrap_or(drop.confirmed_minutes);
             if minutes < previous_report.max(drop.confirmed_minutes) {
@@ -198,7 +202,7 @@ impl Mining {
             let advanced = minutes > previous_report;
             let previous_minutes = drop.confirmed_minutes;
             if !drop.progress_disputed {
-                drop.confirm(minutes, Utc::now());
+                drop.confirm(minutes, now);
             }
             drop.reported_minutes = (!drop.claimed).then_some(minutes.min(drop.required_minutes));
             drop.estimated_minutes = 0;
@@ -206,12 +210,11 @@ impl Mining {
             let completed = !drop.claimed
                 && drop.watch_reward()
                 && drop.confirmed_minutes >= drop.required_minutes;
-            // The new leader may have been trimmed from a full directory, or
-            // discovery may still be ranking streams using the old progress.
+            // A skipped campaign may have been absent even from a short directory.
+            let rank_changed = settings.mining_priority_mode == MiningPriorityMode::Smart
+                || completed && settings.reward_target.is_some();
             if drop.confirmed_minutes != previous_minutes
-                && (settings.mining_priority_mode == MiningPriorityMode::Smart
-                    || completed && settings.reward_target.is_some())
-                && (self.channels.len() == MAX_CHANNELS || self.busy.contains(&JobKind::Channels))
+                && (truncated && rank_changed || was_ineligible && campaign.can_mine(settings, now))
             {
                 self.channels_dirty = true;
             }
