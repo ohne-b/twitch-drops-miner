@@ -15,6 +15,7 @@ const snapshot: Snapshot = {
   ...(fixture as Snapshot),
   settings: {
     ...fixture.settings,
+    mining_mode: 'drops',
     mining_priority_mode: 'manual',
     progress_time_format: 'minutes',
   },

@@ -150,6 +150,9 @@ export default function Campaigns() {
   const currentParams =
     filterDraft?.key === location.key ? writeFilters(params, filterDraft.filters) : params;
   const selectedGames = (autosave.draft ?? data.settings).games_to_watch;
+  const watchtime = data.settings.mining_mode === 'watchtime';
+  const addGame = watchtime ? 'add_to_drops' : 'mine_game';
+  const removeGame = watchtime ? 'remove_from_drops' : 'stop_mining_game';
   const gameKey = (game: string) => data.settings.game_keys?.[game] ?? game.toLowerCase();
   const isSelected = (name: string) =>
     selectedGames.some((game) => gameKey(game) === gameKey(name));
@@ -491,10 +494,9 @@ export default function Campaigns() {
                               : mdiPlayCircleOutline
                           }
                           disabled={!connected || action.busy}
-                          label={t(
-                            isSelected(campaign.game_name) ? 'stop_mining_game' : 'mine_game',
-                            { game: campaign.game_name },
-                          )}
+                          label={t(isSelected(campaign.game_name) ? removeGame : addGame, {
+                            game: campaign.game_name,
+                          })}
                           data-mine-game={campaign.game_name}
                           onClick={(event) => {
                             const actions = [

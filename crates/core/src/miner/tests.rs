@@ -29,6 +29,7 @@ mod selection;
 mod transitions;
 mod validation;
 mod watching;
+mod watchtime;
 
 async fn miner(server: &MockServer) -> (tempfile::TempDir, Mining, watch::Sender<Intent>, PubSub) {
     let dir = tempfile::tempdir().unwrap();

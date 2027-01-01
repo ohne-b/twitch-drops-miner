@@ -53,6 +53,11 @@ pub(super) enum Job {
         attempted_at: chrono::DateTime<Utc>,
         result: Result<ClaimOutcome, TwitchError>,
     },
+    Streamers {
+        ids: Vec<u64>,
+        result: Result<Vec<Channel>, TwitchError>,
+        requested_at: Instant,
+    },
     Update {
         result: Result<Vec<Channel>, TwitchError>,
         requested_at: Instant,
@@ -62,8 +67,9 @@ pub(super) enum Job {
 
 pub(super) struct CompletedJob {
     epoch: u64,
+    channel_reads: Option<CancellationToken>,
     kind: JobKind,
-    job: Job,
+    job: Option<Job>,
 }
 
 impl Job {
@@ -77,6 +83,7 @@ impl Job {
             Self::Poll { .. } => ("progress", Category::Mining),
             Self::Claim { .. } => ("claim", Category::Claims),
             Self::Update { .. } => ("streams", Category::Mining),
+            Self::Streamers { .. } => ("streamers", Category::Mining),
             Self::Notification(_) => ("notification", Category::Account),
         };
         let mut event = ActivityEvent::new(
@@ -103,12 +110,22 @@ impl Mining {
         future: impl Future<Output = Job> + Send + 'static,
     ) {
         let epoch = self.epoch;
+        let channel_reads = matches!(
+            kind,
+            JobKind::Manual | JobKind::Channels | JobKind::Update | JobKind::Poll
+        )
+        .then(|| self.channel_reads.clone());
         self.busy.insert(kind);
         let abort = self.jobs.spawn(async move {
+            let job = match &channel_reads {
+                Some(cancel) => cancel.run_until_cancelled(future).await,
+                None => Some(future.await),
+            };
             CompletedJob {
                 epoch,
+                channel_reads,
                 kind,
-                job: future.await,
+                job,
             }
         });
         if kind == JobKind::Watch {
@@ -137,9 +154,20 @@ impl Mining {
             JobKind::Playback => self.playback_cancel = None,
             _ => {}
         }
+        // A cancelled read can already be in the completion queue. Release
+        // its slot above, but never let it overwrite the new mode or priorities.
+        let Some(job) = completed.job else {
+            return Ok(());
+        };
+        if completed
+            .channel_reads
+            .is_some_and(|cancel| cancel.is_cancelled())
+        {
+            return Ok(());
+        }
         // A cache clear fences old reads, but never discards a durable claim receipt.
-        if completed.epoch == self.epoch || matches!(completed.job, Job::Claim { .. }) {
-            self.complete(completed.job, pool).await?;
+        if completed.epoch == self.epoch || matches!(job, Job::Claim { .. }) {
+            self.complete(job, pool).await?;
         }
         Ok(())
     }
@@ -150,7 +178,10 @@ impl Mining {
         let mut activity = job.activity();
         let shared_retry = !matches!(
             job,
-            Job::Inventory { .. } | Job::Playback { .. } | Job::Notification(_)
+            Job::Inventory { .. }
+                | Job::Playback { .. }
+                | Job::Notification(_)
+                | Job::Streamers { .. }
         );
 
         // Ignored or inconclusive results return early. Only a successful operation
@@ -213,6 +244,32 @@ impl Mining {
                 self.channels_dirty = true;
                 Err(error)
             }
+            Job::Streamers {
+                ids,
+                result,
+                requested_at,
+            } => {
+                let outcome = result.and_then(|channels| {
+                    let complete = channels.len() == ids.len();
+                    self.update_channels(channels, requested_at);
+                    complete.then_some(()).ok_or(TwitchError::InvalidResponse)
+                });
+                // Do not block unrelated watches, claims, or later batches while
+                // retrying a failed stream lookup. Preserve newer PubSub events.
+                for id in ids {
+                    if let Some(due) = self.refresh_channels.get_mut(&id)
+                        && *due <= requested_at
+                    {
+                        *due = now + Duration::from_secs(10);
+                    }
+                }
+                // Batches share one Activity entry. A healthy batch alone cannot
+                // confirm recovery while earlier lookups still await a retry.
+                if outcome.is_ok() && !self.refresh_channels.is_empty() {
+                    return Ok(());
+                }
+                outcome
+            }
             Job::Update {
                 result,
                 requested_at,
@@ -259,8 +316,10 @@ impl Mining {
                 if result == Ok(true) {
                     self.watch_failures = 0;
                     self.next_watch = at + WATCH_INTERVAL;
-                    self.poll_at = Some(at + PROGRESS_DELAY);
-                    self.check_watch_progress(id, &settings);
+                    if !settings.watchtime() {
+                        self.poll_at = Some(at + PROGRESS_DELAY);
+                        self.check_watch_progress(id, &settings);
+                    }
                     Ok(())
                 } else {
                     let error = result.err().unwrap_or(TwitchError::Network);

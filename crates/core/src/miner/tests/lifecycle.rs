@@ -470,9 +470,13 @@ async fn hourly_token_validation_preserves_manual_choice_and_inventory_deadline(
     })
     .await
     .unwrap();
-    app.command(Command::SelectChannel(11, Some(Duration::from_secs(5400))))
-        .await
-        .unwrap();
+    app.command(Command::SelectChannel(
+        11,
+        Some(Duration::from_secs(5400)),
+        0,
+    ))
+    .await
+    .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let state = app.snapshot.read().await;

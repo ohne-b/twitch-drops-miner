@@ -20,6 +20,7 @@ use crate::{
 
 pub const MAX_CHANNELS: usize = 199;
 const DIRECTORY_CHANNELS: usize = 100;
+pub(crate) const STREAMER_BATCH: usize = 20;
 static BEACON: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)"beacon_?url"\s*:\s*"([^"\s]+)""#).unwrap());
 static SETTINGS: LazyLock<Regex> = LazyLock::new(|| {
@@ -64,67 +65,9 @@ impl TwitchClient {
         let response = self
             .gql(Operation::StreamInfo.request(json!({"channel":login})))
             .await?;
-        let user = response
-            .pointer("/data/user")
-            .ok_or_else(|| diagnostics::invalid("StreamInfo", "missing user", None))?;
-        // Resolver failures can null a stream too; only explicit offline evidence may wait.
-        let live = user
-            .pointer("/stream/id")
-            .and_then(Value::as_str)
-            .is_some_and(|id| !id.is_empty());
-        if !live
-            && response["errors"].as_array().is_some_and(|errors| {
-                errors.iter().any(|error| {
-                    user.is_null()
-                        || error["path"].as_array().is_none_or(|path| {
-                            path.is_empty()
-                                || (path[0].as_str() == Some("user")
-                                    && (path.len() == 1
-                                        || matches!(
-                                            path[1].as_str(),
-                                            Some("id" | "login" | "stream")
-                                        )))
-                        })
-                })
-            })
-        {
-            return Err(diagnostics::invalid(
-                "StreamInfo",
-                "channel identity or stream resolver failed",
-                None,
-            ));
-        }
-        if user.is_null() {
+        let Some(mut channel) = stream_info(login, &response)? else {
             return Ok(None);
-        }
-        match user.get("stream") {
-            Some(Value::Null) => {}
-            Some(stream) if stream["id"].as_str().is_some_and(|id| !id.is_empty()) => {}
-            _ => {
-                return Err(diagnostics::invalid(
-                    "StreamInfo",
-                    "expected null stream or live broadcast ID",
-                    user.get("stream"),
-                ));
-            }
-        }
-        let identity = ChannelIdentity {
-            id: number(&user["id"]).filter(|id| *id > 0).ok_or_else(|| {
-                diagnostics::invalid(
-                    "StreamInfo",
-                    "user.id must be an unsigned integer",
-                    user.get("id"),
-                )
-            })?,
-            name: user["displayName"]
-                .as_str()
-                .filter(|name| !name.is_empty())
-                .unwrap_or(&login)
-                .to_owned(),
-            login,
         };
-        let mut channel = Channel::offline(identity, false);
-        update_stream(&mut channel, user);
         let drops_enabled = if channel.online() {
             // Reward metadata is optional for an explicit watch request. Keep it
             // off the critical path after this short attempt; auth still fails closed.
@@ -150,6 +93,38 @@ impl TwitchClient {
         };
         channel.drops_enabled = drops_enabled;
         Ok(Some(channel))
+    }
+
+    /// The saved ID is authoritative even when a login changes hands. Watchtime
+    /// only needs the broadcast, so skip the per-channel Drops metadata request.
+    pub(crate) async fn streamer_updates(
+        &self,
+        channels: &[Channel],
+    ) -> Result<Vec<Channel>, TwitchError> {
+        let queries = channels
+            .iter()
+            .map(|channel| Operation::StreamInfo.request(json!({"channel":channel.identity.login})))
+            .collect();
+        let responses = self
+            .batch_with_policy(queries, super::BatchPolicy::IndependentStreams)
+            .await?;
+        // A resolver failure is neither offline evidence nor a reason to discard
+        // live neighbors. The worker backs off only the missing identities.
+        Ok(channels
+            .iter()
+            .zip(responses)
+            .filter_map(|(channel, response)| {
+                if response.is_null() {
+                    return None;
+                }
+                let fresh = stream_info(channel.identity.login.clone(), &response).ok()?;
+                Some(
+                    fresh
+                        .filter(|fresh| fresh.identity.id == channel.identity.id)
+                        .unwrap_or_else(|| Channel::offline(channel.identity.clone(), false)),
+                )
+            })
+            .collect())
     }
 
     pub async fn update_manual_channel(&self, channel: &mut Channel) -> Result<(), TwitchError> {
@@ -489,6 +464,68 @@ impl TwitchClient {
     }
 }
 
+fn stream_info(login: String, response: &Value) -> Result<Option<Channel>, TwitchError> {
+    let user = response
+        .pointer("/data/user")
+        .ok_or_else(|| diagnostics::invalid("StreamInfo", "missing user", None))?;
+    // Resolver failures can null a stream too; only explicit offline evidence may wait.
+    let live = user
+        .pointer("/stream/id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty());
+    if !live
+        && response["errors"].as_array().is_some_and(|errors| {
+            errors.iter().any(|error| {
+                user.is_null()
+                    || error["path"].as_array().is_none_or(|path| {
+                        path.is_empty()
+                            || (path[0].as_str() == Some("user")
+                                && (path.len() == 1
+                                    || matches!(path[1].as_str(), Some("id" | "login" | "stream"))))
+                    })
+            })
+        })
+    {
+        return Err(diagnostics::invalid(
+            "StreamInfo",
+            "channel identity or stream resolver failed",
+            None,
+        ));
+    }
+    if user.is_null() {
+        return Ok(None);
+    }
+    match user.get("stream") {
+        Some(Value::Null) => {}
+        Some(stream) if stream["id"].as_str().is_some_and(|id| !id.is_empty()) => {}
+        _ => {
+            return Err(diagnostics::invalid(
+                "StreamInfo",
+                "expected null stream or live broadcast ID",
+                user.get("stream"),
+            ));
+        }
+    }
+    let identity = ChannelIdentity {
+        id: number(&user["id"]).filter(|id| *id > 0).ok_or_else(|| {
+            diagnostics::invalid(
+                "StreamInfo",
+                "user.id must be an unsigned integer",
+                user.get("id"),
+            )
+        })?,
+        name: user["displayName"]
+            .as_str()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&login)
+            .to_owned(),
+        login,
+    };
+    let mut channel = Channel::offline(identity, false);
+    update_stream(&mut channel, user);
+    Ok(Some(channel))
+}
+
 fn update_stream(channel: &mut Channel, user: &Value) {
     if let Some(avatar) = super::profile::artwork(&user["profileImageURL"]) {
         channel.avatar_url = Some(avatar);
@@ -560,6 +597,18 @@ pub(crate) fn select_channel_avoiding(
     manual: Option<u64>,
     avoided: impl Fn(u64) -> bool,
 ) -> Option<u64> {
+    if settings.watchtime() {
+        return settings
+            .streamers_to_watch
+            .iter()
+            .filter(|saved| {
+                channels
+                    .iter()
+                    .any(|c| c.online() && c.identity.id == saved.id)
+            })
+            .min_by_key(|saved| avoided(saved.id))
+            .map(|saved| saved.id);
+    }
     if let Some(id) = manual {
         return channels
             .iter()
@@ -600,6 +649,114 @@ mod tests {
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path},
     };
+
+    #[tokio::test]
+    async fn watchtime_checks_only_stream_info_and_pins_user_ids() {
+        let server = MockServer::start().await;
+        gql_mock(&server, |query| {
+            assert_eq!(
+                query["operationName"],
+                "VideoPlayerStreamInfoOverlayChannel"
+            );
+            let login = query["variables"]["channel"].as_str().unwrap();
+            let id = &login[4..];
+            match id {
+                "1" => json!({"data":{"user":null}}),
+                "2" => json!({"data":{"user":{"id":"99","stream":{"id":"wrong"}}}}),
+                "3" => json!({"data":{"user":{"id":id,"stream":null}}}),
+                _ => json!({"data":{"user":{"id":id,"stream":{"id":"live"}}}}),
+            }
+        })
+        .await;
+        let client = TwitchClient::new(Arc::new(http(&server)), &session());
+        let channels: Vec<_> = (1..=STREAMER_BATCH as u64)
+            .map(|id| {
+                let mut c = channel(id);
+                c.identity.login = format!("user{id}");
+                c
+            })
+            .collect();
+        let channels = client.streamer_updates(&channels).await.unwrap();
+        assert_eq!(channels[1].identity.id, 2);
+        assert!(channels[..3].iter().all(|c| !c.online()));
+        assert!(
+            channels[3..]
+                .iter()
+                .all(|c| c.online() && !c.drops_enabled && c.game.is_none())
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].body_json::<Vec<Value>>().unwrap().len(),
+            STREAMER_BATCH
+        );
+    }
+
+    #[tokio::test]
+    async fn watchtime_isolates_graphql_failures_but_propagates_authentication() {
+        for unauthorized in [false, true] {
+            let server = MockServer::start().await;
+            gql_mock(&server, move |query| {
+                match query["variables"]["channel"].as_str().unwrap() {
+                    "unknown" => json!({"errors":[{"message":"resolver failed"}]}),
+                    "slow" => json!({"errors":[{"message":"service timeout"}]}),
+                    _ if unauthorized => {
+                        json!({"errors":[{"message":"resolver failed"},{"message":"Unauthorized"}]})
+                    }
+                    _ => json!({"data":{"user":{"id":"3","stream":{"id":"live"}}}}),
+                }
+            })
+            .await;
+            let client = TwitchClient::new(Arc::new(http(&server)), &session());
+            let mut candidates = [channel(1), channel(2), channel(3)];
+            candidates[0].identity.login = "unknown".into();
+            candidates[1].identity.login = "slow".into();
+            let result = client.streamer_updates(&candidates).await;
+            if unauthorized {
+                assert_eq!(result.unwrap_err(), TwitchError::Unauthorized);
+            } else {
+                let updates = result.unwrap();
+                assert_eq!(updates.len(), 1);
+                assert_eq!(updates[0].identity.id, 3);
+                assert!(updates[0].online());
+            }
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn watchtime_chooses_one_live_saved_streamer_in_order_without_a_drop() {
+        let now = Utc::now();
+        let mut channels = vec![channel(1), channel(2), channel(3)];
+        let mut settings = Settings {
+            mining_mode: crate::config::MiningMode::Watchtime,
+            games_to_watch: vec!["Rust".to_owned()],
+            streamers_to_watch: vec![channels[2].identity.clone(), channels[1].identity.clone()],
+            ..Default::default()
+        };
+        let campaign = Campaign::parse(&campaign_json("rust"), &HashMap::new(), now).unwrap();
+        channels[2].drops_enabled = false;
+        channels[2].game = None;
+        let choose = |channels: &[Channel], settings: &Settings| {
+            select_channel(
+                channels,
+                std::slice::from_ref(&campaign),
+                settings,
+                now,
+                Some(2),
+                Some(1),
+            )
+        };
+        assert_eq!(choose(&channels, &settings), Some(3));
+        settings.streamers_to_watch.reverse();
+        assert_eq!(choose(&channels, &settings), Some(2));
+        channels[1].broadcast_id = None;
+        assert_eq!(choose(&channels, &settings), Some(3));
+        channels[2].broadcast_id = None;
+        assert_eq!(choose(&channels, &settings), None);
+        settings.streamers_to_watch.clear();
+        assert_eq!(choose(&channels, &settings), None);
+    }
 
     #[test]
     fn manual_input_is_a_twitch_login_not_a_network_target() {

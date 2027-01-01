@@ -239,7 +239,7 @@ export default function SearchPicker<T extends SearchOption>({
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => select(game)}
             >
-              <Art url={game.image} className={`size-8 ${roundImages ? 'rounded-full' : ''}`} />
+              <Art url={game.image} className="size-8" avatar={roundImages} />
               <span className="min-w-0">
                 <span className="block truncate">{game.name}</span>
                 {game.description && (

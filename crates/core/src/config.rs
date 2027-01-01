@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use unicode_casefold::UnicodeCaseFold;
 
+use crate::{
+    domain::ChannelIdentity,
+    twitch::channels::{MAX_CHANNELS, channel_login},
+};
+
 pub fn fold(value: &str) -> String {
     value.case_fold().collect()
 }
@@ -71,6 +76,14 @@ impl Default for Filters {
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum MiningMode {
+    #[default]
+    Drops,
+    Watchtime,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum MiningPriorityMode {
     #[default]
     Manual,
@@ -105,6 +118,12 @@ pub enum ProgressTimeFormat {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
+    pub mining_mode: MiningMode,
+    /// Process-local. A round trip through Watchtime still ends a manual watch
+    /// even when the worker only observes the final Drops settings.
+    #[serde(skip)]
+    pub(crate) mode_revision: u64,
+    pub streamers_to_watch: Vec<ChannelIdentity>,
     pub games_to_watch: Vec<String>,
     pub game_metadata: Vec<GameMetadata>,
     pub mining_paused: bool,
@@ -130,6 +149,9 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            mining_mode: MiningMode::Drops,
+            mode_revision: 0,
+            streamers_to_watch: vec![],
             games_to_watch: vec![],
             game_metadata: vec![],
             mining_paused: false,
@@ -162,6 +184,10 @@ impl Default for Settings {
 pub struct InvalidSettings;
 
 impl Settings {
+    pub fn watchtime(&self) -> bool {
+        self.mining_mode == MiningMode::Watchtime
+    }
+
     pub(crate) fn has_mining_selection(&self) -> bool {
         !self.games_to_watch.is_empty() || self.auto_mine_badges || self.auto_mine_emotes
     }
@@ -174,6 +200,26 @@ impl Settings {
     }
 
     fn normalize(&mut self) -> Result<(), InvalidSettings> {
+        if self.streamers_to_watch.len() > MAX_CHANNELS {
+            return Err(InvalidSettings);
+        }
+        let mut ids = HashSet::new();
+        let mut logins = HashSet::new();
+        for streamer in &mut self.streamers_to_watch {
+            // Only persist directory identities, never avatars, status or arbitrary URLs.
+            streamer.login.make_ascii_lowercase();
+            if streamer.id == 0
+                || streamer.id > (1 << 53) - 1
+                || channel_login(&streamer.login).as_ref() != Some(&streamer.login)
+                || streamer.name.trim().is_empty()
+                || streamer.name.len() > 256
+                || streamer.name.chars().any(char::is_control)
+                || !ids.insert(streamer.id)
+                || !logins.insert(&streamer.login)
+            {
+                return Err(InvalidSettings);
+            }
+        }
         self.games_to_watch = normalize_names(&self.games_to_watch);
         self.drop_name_blacklist = normalize_names(&self.drop_name_blacklist);
         self.inventory_filters.game_name_search =
@@ -237,6 +283,9 @@ impl Settings {
         }
         let mut result: Self = serde_json::from_value(current).map_err(|_| InvalidSettings)?;
         result.normalize()?;
+        result.mode_revision = self
+            .mode_revision
+            .wrapping_add(u64::from(result.mining_mode != self.mining_mode));
         Ok(result)
     }
 
@@ -276,6 +325,64 @@ pub fn validate_proxy(proxy: &str) -> Result<(), InvalidSettings> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watchtime_defaults_to_drops_and_preserves_independent_saved_orders() {
+        let old = Settings::from_saved(json!({"games_to_watch":["Rust","Other"]})).unwrap();
+        assert_eq!(old.mining_mode, MiningMode::Drops);
+        assert!(old.streamers_to_watch.is_empty());
+        let next = old
+            .patched(&json!({"mining_mode":"watchtime", "streamers_to_watch":[
+                {"id":9,"login":"NorthWind","name":"Northwind"},
+                {"id":1,"login":"harbor","name":"Harbor"}
+            ]}))
+            .unwrap();
+        let saved = Settings::from_saved(serde_json::to_value(&next).unwrap()).unwrap();
+        assert!(saved.watchtime());
+        assert_eq!(saved.streamers_to_watch[0].login, "northwind");
+        assert_eq!(saved.streamers_to_watch[1].id, 1);
+        let back = saved.patched(&json!({"mining_mode":"drops"})).unwrap();
+        assert_eq!(back.streamers_to_watch, saved.streamers_to_watch);
+        assert_eq!(back.games_to_watch, old.games_to_watch);
+    }
+
+    #[test]
+    fn watchtime_rejects_ambiguous_unbounded_or_unsafe_identities() {
+        let settings = Settings::default();
+        assert!(settings.patched(&json!({"mining_mode":"other"})).is_err());
+        let valid = json!({"id":1,"login":"harbor","name":"Harbor"});
+        for other in [
+            json!({"id":1,"login":"second","name":"Second"}),
+            json!({"id":2,"login":"HARBOR","name":"Second"}),
+            json!({"id":0,"login":"second","name":"Second"}),
+            json!({"id":1u64<<53,"login":"second","name":"Second"}),
+            json!({"id":2,"login":"https://twitch.tv/second","name":"Second"}),
+            json!({"id":2,"login":"bad/log","name":"Bad"}),
+            json!({"id":2,"login":"second","name":" "}),
+            json!({"id":2,"login":"second","name":"Bad\nName"}),
+            json!({"id":2,"login":"second","name":"Second","avatar_url":"https://example.com"}),
+        ] {
+            assert!(
+                settings
+                    .patched(&json!({"streamers_to_watch":[valid,other]}))
+                    .is_err()
+            );
+        }
+        let mut list: Vec<_> = (1..=MAX_CHANNELS)
+            .map(|id| json!({"id":id,"login":format!("user{id}"),"name":"User"}))
+            .collect();
+        assert!(
+            settings
+                .patched(&json!({"streamers_to_watch":list}))
+                .is_ok()
+        );
+        list.push(json!({"id":999,"login":"extra","name":"Extra"}));
+        assert!(
+            settings
+                .patched(&json!({"streamers_to_watch":list}))
+                .is_err()
+        );
+    }
 
     #[test]
     fn game_metadata_is_optional_bounded_and_kept_only_for_selected_names() {

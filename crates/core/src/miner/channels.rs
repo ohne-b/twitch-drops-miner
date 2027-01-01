@@ -2,10 +2,68 @@ use super::*;
 use crate::twitch::channels::MAX_CHANNELS;
 
 impl Mining {
+    pub(super) fn matches_streamers(&self, settings: &Settings) -> bool {
+        self.channels_loaded
+            && self
+                .channels
+                .iter()
+                .map(|c| (c.identity.id, &c.identity.login))
+                .eq(settings.streamers_to_watch.iter().map(|s| (s.id, &s.login)))
+    }
+
+    /// Watchtime subscribes to saved broadcasters, including offline ones. Reordering
+    /// keeps live stream evidence and never depends on campaign discovery.
+    pub(super) fn sync_channel_source(&mut self, settings: &Settings, pool: &PubSub) {
+        let switched =
+            self.mode != settings.mining_mode || self.seen.mode_revision != settings.mode_revision;
+        if switched {
+            self.mode = settings.mining_mode;
+            self.seen.mode_revision = settings.mode_revision;
+            self.channels.clear();
+            self.channels_loaded = false;
+            self.channels_dirty = !settings.watchtime();
+            self.manual = None;
+            self.manual_pending = None;
+            self.manual_error = None;
+            self.lookup = None;
+            self.refresh_channels.clear();
+            self.next_retry = Instant::now();
+            self.next_streamer_check = Instant::now() + STREAMER_CHECK_INTERVAL;
+        }
+        if settings.watchtime() {
+            if self.matches_streamers(settings) {
+                return;
+            }
+            let mut known: HashMap<_, _> = self
+                .channels
+                .drain(..)
+                .map(|c| (c.identity.id, c))
+                .collect();
+            for streamer in &settings.streamers_to_watch {
+                let channel = known
+                    .remove(&streamer.id)
+                    .filter(|c| c.identity.login == streamer.login)
+                    .unwrap_or_else(|| {
+                        self.refresh_channels.insert(streamer.id, Instant::now());
+                        Channel::offline(streamer.clone(), false)
+                    });
+                self.channels.push(channel);
+            }
+            self.channels_loaded = true;
+        } else if !switched {
+            return;
+        }
+        self.channel_reads.cancel();
+        self.channel_reads = CancellationToken::new();
+        self.reconcile_subscriptions(pool);
+        self.publish = true;
+    }
+
     // A full directory may have dropped the new leader. In-flight discovery
     // still ranks streams using the campaign snapshot from before the change.
     pub(super) fn discovery_may_be_truncated(&self) -> bool {
-        self.channels.len() >= MAX_CHANNELS || self.busy.contains(&JobKind::Channels)
+        self.mode == MiningMode::Drops
+            && (self.channels.len() >= MAX_CHANNELS || self.busy.contains(&JobKind::Channels))
     }
 
     pub(super) fn subscribe_channels(&self, pool: &PubSub) {
@@ -40,13 +98,17 @@ impl Mining {
         self.channels = channels;
         self.channels_loaded = true;
         self.apply_manual(&intent);
+        self.reconcile_subscriptions(pool);
+        self.publish = true;
+    }
+
+    fn reconcile_subscriptions(&mut self, pool: &PubSub) {
         let ids: HashSet<_> = self.channels.iter().map(|c| c.identity.id).collect();
         self.channel_events.retain(|id, _| ids.contains(id));
         self.beacon_events.retain(|id, _| ids.contains(id));
         self.viewer_events.retain(|id, _| ids.contains(id));
         self.refresh_channels.retain(|id, _| ids.contains(id));
         self.subscribe_channels(pool);
-        self.publish = true;
     }
 
     pub(super) fn update_channels(&mut self, mut updated: Vec<Channel>, requested_at: Instant) {
@@ -97,16 +159,24 @@ impl Mining {
                 // Metadata refreshes must preserve both beacon acknowledgements and invalidations.
                 channel.beacon_url.clone_from(&current.beacon_url);
             } else if self.watching == Some(id) {
-                // A new broadcast on the same channel also starts a new watch context.
-                self.watch_started = Instant::now();
-                self.watch_progress = None;
-                self.last_progress = None;
-                self.poll_at = None;
+                // A missed offline/online pair can replace the broadcast in place.
+                self.reset_broadcast();
+                if channel.online() {
+                    self.next_watch = self.watch_started;
+                }
             }
         }
     }
 
     pub(super) fn apply_manual(&mut self, intent: &Intent) {
+        // A directory completion may see a new command before this worker has
+        // synchronized its mode. Do not consume a selection from another revision.
+        if self.mode == MiningMode::Watchtime
+            || (intent.mode_revision != self.seen.mode_revision
+                && !matches!(intent.target, WatchTarget::Automatic))
+        {
+            return;
+        }
         if intent.manual_revision == self.seen.manual_revision
             || matches!(intent.target, WatchTarget::Channel(..)) && !self.channels_loaded
         {
@@ -154,7 +224,9 @@ impl Mining {
         // Keep the intent stable until the lookup and its timer have been applied together.
         let receiver = self.intent.clone();
         let intent = receiver.borrow();
-        if intent.manual_revision == revision
+        if self.mode == MiningMode::Drops
+            && intent.mode_revision == self.seen.mode_revision
+            && intent.manual_revision == revision
             && let WatchTarget::Login(_, duration) = &intent.target
         {
             let error = self.finish_manual(result, requested_at, *duration);

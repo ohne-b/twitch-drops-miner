@@ -293,6 +293,39 @@ test('switching retains account views and sends a pending preference save to its
   ).toHaveValue('Rust');
 });
 
+test('switching accounts preserves each mining mode and streamer list', async ({
+  page,
+  request,
+}) => {
+  await seed(request, 1);
+  const streamer = { id: 2, login: 'harbor', name: 'Harbor' };
+  expect(
+    (
+      await request.post(`/api/accounts/${second}/settings`, {
+        headers,
+        data: { mining_mode: 'watchtime', streamers_to_watch: [streamer] },
+      })
+    ).ok(),
+  ).toBe(true);
+  await page.goto('/');
+  const modes = page.getByRole('group', { name: 'Mining mode' });
+  const drops = modes.getByRole('button', { name: 'Drops', exact: true });
+  const watchtime = modes.getByRole('button', { name: 'Watchtime', exact: true });
+  await expect(drops).toHaveAttribute('aria-pressed', 'true');
+  await switchTo(page, 'Account 2');
+  await expect(watchtime).toHaveAttribute('aria-pressed', 'true');
+  await expect(page).toHaveTitle('Account 2 - Watching Harbor - Drops Miner');
+  await switchTo(page, 'Twitch 123456');
+  await expect(drops).toHaveAttribute('aria-pressed', 'true');
+  await watchtime.click();
+  await expect(page.getByText('No streamers added yet.')).toBeVisible();
+  await switchTo(page, 'Account 2');
+  await expect(page).toHaveTitle('Account 2 - Watching Harbor - Drops Miner');
+  await expect.poll(async () => (await settings(request, 'primary')).mining_mode).toBe('watchtime');
+  expect((await settings(request, 'primary')).streamers_to_watch).toEqual([]);
+  expect((await settings(request, second)).streamers_to_watch).toEqual([streamer]);
+});
+
 test('mobile account switching restores the content and campaign list scroll positions', async ({
   page,
   request,

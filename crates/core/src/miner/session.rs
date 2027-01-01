@@ -140,11 +140,24 @@ impl Miner {
                         }
                         intent.send_modify(|v| v.request_refresh(clear_cache));
                     }
-                    Command::SelectChannel(id, duration) => {
-                        intent.send_modify(|v| v.select(WatchTarget::Channel(id, duration)));
+                    Command::SelectChannel(_, _, revision)
+                    | Command::MineChannel(_, _, revision)
+                        if revision != self.app.settings.read().await.mode_revision =>
+                    {
+                        let _ = complete.send(Err("Mining mode changed".into()));
+                        continue;
                     }
-                    Command::MineChannel(login, duration) => {
-                        intent.send_modify(|v| v.select(WatchTarget::Login(login, duration)));
+                    Command::SelectChannel(id, duration, revision) => {
+                        intent.send_modify(|v| {
+                            v.mode_revision = revision;
+                            v.select(WatchTarget::Channel(id, duration));
+                        });
+                    }
+                    Command::MineChannel(login, duration, revision) => {
+                        intent.send_modify(|v| {
+                            v.mode_revision = revision;
+                            v.select(WatchTarget::Login(login, duration));
+                        });
                     }
                     Command::ExitManual => intent.send_modify(|v| v.select(WatchTarget::Automatic)),
                 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import fixture from './fixture.json' with { type: 'json' };
-import { safeUrl, moveGame } from '../src/shared/lib/api';
+import { safeUrl, movePriority } from '../src/shared/lib/api';
+import { initialState, reducer } from '../src/app/reducer';
 import { matchesCampaign, campaignOrder } from '../src/features/campaigns/Campaigns';
 import { plainText, translator } from '../src/shared/lib/i18n';
 import { groupHistory, matchesHistory, historyOrder } from '../src/features/campaigns/History';
@@ -9,10 +10,37 @@ const snapshot: Snapshot = {
   ...(fixture as Snapshot),
   settings: {
     ...fixture.settings,
+    mining_mode: 'drops',
     mining_priority_mode: 'manual',
     progress_time_format: 'minutes',
   },
 };
+it('waits for the worker publication when a mode change response arrives first', () => {
+  const current = reducer(initialState, {
+    type: 'snapshot',
+    value: { ...snapshot, protocol: 2, instance: 'miner', revision: 1 },
+  });
+  const saved = { ...snapshot.settings, mining_mode: 'watchtime' as const, revision: 'new' };
+  const reply = reducer(current, {
+    type: 'settings',
+    settings: saved,
+    revision: snapshot.settings.revision,
+  });
+  expect(reply).toBe(current);
+  const published = reducer(reply, {
+    type: 'patch',
+    value: {
+      protocol: 2,
+      instance: 'miner',
+      base_revision: 1,
+      revision: 2,
+      changes: { settings: saved, current_drop: null, channels: [] },
+    },
+  });
+  expect(published.data?.settings.mining_mode).toBe('watchtime');
+  expect(published.data?.current_drop).toBeNull();
+  expect(published.data?.channels).toEqual([]);
+});
 it('orders active confirmed progress before other available campaigns', () => {
   const progress = snapshot.campaigns[0]!;
   const untouched = {
@@ -90,9 +118,9 @@ describe('boundary behavior', () => {
     expect(safeUrl('https://twitch.tv/test')).toBe('https://twitch.tv/test');
   });
   it('moves priorities without losing or duplicating games, rejecting invalid ranks', () => {
-    expect(moveGame(['A', 'B', 'C'], 0, 99)).toEqual(['B', 'C', 'A']);
-    expect(moveGame(['A', 'B'], 1, -99)).toEqual(['B', 'A']);
-    expect(moveGame(['A', 'B'], 0, 1.5)).toEqual(['A', 'B']);
+    expect(movePriority(['A', 'B', 'C'], 0, 99)).toEqual(['B', 'C', 'A']);
+    expect(movePriority(['A', 'B'], 1, -99)).toEqual(['B', 'A']);
+    expect(movePriority(['A', 'B'], 0, 1.5)).toEqual(['A', 'B']);
   });
   it('localizes with English fallback and preserves literal user text', () => {
     expect(translator({})('watch_channel', { channel: '<b>name</b>' })).toBe('Watch <b>name</b>');

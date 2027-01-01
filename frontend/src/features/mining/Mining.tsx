@@ -1,10 +1,12 @@
 import { Link } from '../../app/accountNavigation';
+import Watchtime from './Watchtime';
 import MiningPreferences from './MiningPreferences';
 import UpNext, { type useUpNextState } from './UpNext';
 import ChannelPicker from './ChannelPicker';
+import ChannelLink from './ChannelLink';
 import { CampaignLink } from '../campaigns/CampaignLink';
 import { Icon } from '@mdi/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useSearchParams } from 'react-router';
 import {
   mdiPencil,
@@ -31,9 +33,9 @@ import {
   ConfirmedTime,
 } from '../../shared/ui/index';
 export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNextState> }) {
-  const { data, connected, autosave, request } = useMiner();
+  const { data, connected, autosave } = useMiner();
   const t = useT();
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
   const edit = params.get('edit') === 'priorities';
   const editLink = useRef<HTMLAnchorElement>(null);
   const previousEdit = useRef(edit);
@@ -41,6 +43,72 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
     if (previousEdit.current && !edit) editLink.current?.focus({ preventScroll: true });
     previousEdit.current = edit;
   }, [edit]);
+  if (!data) return <Empty title={t('loading')} />;
+  if (edit) return <MiningPreferences />;
+  const resuming = !data.settings.mining_paused && data.mining?.state === 'paused';
+  const paused = data.settings.mining_paused || resuming;
+  const pauseBusy = autosave.pending || autosave.busy || resuming;
+  const pauseButton = (
+    <IconButton
+      path={paused ? mdiPlay : mdiPause}
+      label={t(paused ? 'resume_mining' : 'pause_mining')}
+      disabled={!connected || !data.login.user_id || pauseBusy}
+      aria-busy={pauseBusy}
+      onClick={() => autosave.change('mining_paused', !paused)}
+    />
+  );
+  // Wait for the settings acknowledgement before replacing the active mode.
+  const mode = data.settings.mining_mode ?? 'drops';
+  const switching = !!autosave.draft && autosave.draft.mining_mode !== data.settings.mining_mode;
+  return (
+    <div className="mining-workspace flex flex-col gap-5 xl:min-h-0 xl:flex-1">
+      <header className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 sm:gap-x-4">
+        <h1 className="text-[22px] font-semibold">{t('mining')}</h1>
+        <div
+          role="group"
+          aria-label={t('mining_mode')}
+          className="me-auto flex rounded-md border border-divider bg-surface p-0.5"
+        >
+          {(['drops', 'watchtime'] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={mode === value}
+              disabled={!connected || (switching && !autosave.error)}
+              className="relative min-h-7 rounded border border-transparent px-2 text-[13px] font-medium text-muted transition-colors before:absolute before:inset-x-0 before:-inset-y-[9px] hover:text-soft aria-pressed:bg-hover aria-pressed:text-text sm:px-3 md:min-h-[30px] md:before:hidden"
+              onClick={() => {
+                if (value !== mode || switching) autosave.change('mining_mode', value);
+              }}
+            >
+              {t(`mode_${value}`)}
+            </button>
+          ))}
+        </div>
+        <InventoryRefreshButton />
+      </header>
+      {mode === 'watchtime' ? (
+        <Watchtime paused={paused} pauseButton={pauseButton} />
+      ) : (
+        <Drops upNext={upNext} editLink={editLink} paused={paused} pauseButton={pauseButton} />
+      )}
+    </div>
+  );
+}
+
+function Drops({
+  upNext,
+  editLink,
+  paused,
+  pauseButton,
+}: {
+  upNext: ReturnType<typeof useUpNextState>;
+  editLink: RefObject<HTMLAnchorElement | null>;
+  paused: boolean;
+  pauseButton: ReactNode;
+}) {
+  const { data, connected, request } = useMiner();
+  const t = useT();
+  const [params, setParams] = useSearchParams();
   const search = params.get('q') ?? '';
   const channelList = useRef<HTMLDivElement>(null);
   function setSearch(value: string) {
@@ -58,26 +126,14 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
   }
   const [enterChannel, setEnterChannel] = useState(false);
   const action = useAction();
-  if (!data) return <Empty title={t('loading')} />;
-  if (edit) return <MiningPreferences />;
+  if (!data) return null;
   const progress = data.current_drop;
-  const resuming = !data.settings.mining_paused && data.mining?.state === 'paused';
-  const paused = data.settings.mining_paused || resuming;
-  const pauseBusy = autosave.pending || autosave.busy || resuming;
   const campaign = data.campaigns.find((item) => item.id === progress?.campaign_id);
   const reward = campaign?.drops.find((drop) => drop.id === progress?.drop_id);
   const watching = data.channels.find((channel) => channel.watching);
   const watchingLabel = watching && (
     <span>
-      {t('watching_now')}{' '}
-      <a
-        className="hover:underline"
-        href={`https://www.twitch.tv/${encodeURIComponent(watching.login || watching.name)}`}
-        target="_blank"
-        rel="noreferrer"
-      >
-        {watching.name}
-      </a>
+      {t('watching_now')} <ChannelLink channel={watching} className="" />
     </span>
   );
   const channels = data.channels
@@ -95,11 +151,7 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
     ? Math.max(0, Math.min(requestedPage, channelPages - 1))
     : 0;
   return (
-    <div className="mining-workspace flex flex-col gap-5 xl:min-h-0 xl:flex-1">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <h1 className="text-[22px] font-semibold">{t('mining')}</h1>
-        <InventoryRefreshButton />
-      </header>
+    <>
       <section className="panel shrink-0 p-4 md:px-5 md:py-6" aria-labelledby="mining-heading">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 md:mb-5">
           <h2 id="mining-heading" className="section-title">
@@ -141,13 +193,7 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
                 <Icon className="mdi-icon" path={mdiRefreshAuto} />
               </span>
             )}
-            <IconButton
-              path={paused ? mdiPlay : mdiPause}
-              label={t(paused ? 'resume_mining' : 'pause_mining')}
-              disabled={!connected || !data.login.user_id || pauseBusy}
-              aria-busy={pauseBusy}
-              onClick={() => autosave.change('mining_paused', !paused)}
-            />
+            {pauseButton}
           </div>
         </div>
         {progress ? (
@@ -288,19 +334,9 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
             )}
             {channels.slice(channelPage * 25, (channelPage + 1) * 25).map((channel) => (
               <div className="row flex-wrap sm:flex-nowrap" key={channel.id}>
-                <Art
-                  url={channel.avatar_url ?? channel.game_icon}
-                  className={channel.avatar_url ? 'rounded-full' : ''}
-                />
+                <Art url={channel.avatar_url ?? channel.game_icon} avatar={!!channel.avatar_url} />
                 <div className="min-w-0 flex-1">
-                  <a
-                    className="font-medium hover:underline"
-                    href={`https://www.twitch.tv/${encodeURIComponent(channel.login || channel.name)}`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    {channel.name}
-                  </a>
+                  <ChannelLink channel={channel} />
                   <p className="muted truncate">
                     {channel.online ? (
                       <>
@@ -364,6 +400,6 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
           </div>
         </section>
       </div>
-    </div>
+    </>
   );
 }

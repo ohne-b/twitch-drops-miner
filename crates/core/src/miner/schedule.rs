@@ -15,11 +15,14 @@ impl Mining {
             if settings.auto_claim_drops && self.schedule_claim(settings, now, wall).await {
                 return;
             }
-            if self.schedule_watch(settings, now) {
+            // A claim-journal read can also overlap a pause or selection change.
+            let app = self.app.clone();
+            let current = app.settings.read().await;
+            if *current == *settings && self.schedule_watch(settings, now) {
                 return;
             }
         }
-        if self.schedule_channel_update(now) {
+        if self.schedule_channel_update(now) && !settings.watchtime() {
             return;
         }
         self.schedule_discovery(settings, now).await;
@@ -31,7 +34,8 @@ impl Mining {
         now: Instant,
         wall: chrono::DateTime<Utc>,
     ) {
-        if settings.skip_insufficient_time
+        if !settings.watchtime()
+            && settings.skip_insufficient_time
             && !settings.mining_paused
             && self.manual.is_none()
             && now >= self.next_time_check
@@ -128,6 +132,17 @@ impl Mining {
     }
 
     fn schedule_channel_update(&mut self, now: Instant) -> bool {
+        let watchtime = self.mode == MiningMode::Watchtime;
+        // PubSub can miss transitions during reconnects. Neither inventory
+        // availability nor successful beacon delivery proves a stream is live.
+        if watchtime && now >= self.next_streamer_check {
+            self.next_streamer_check = now + STREAMER_CHECK_INTERVAL;
+            for channel in &self.channels {
+                self.refresh_channels
+                    .entry(channel.identity.id)
+                    .or_insert(now);
+            }
+        }
         if self.busy.contains(&JobKind::Update) || self.refresh_channels.is_empty() {
             return false;
         }
@@ -135,7 +150,7 @@ impl Mining {
             .manual
             .map(|manual| manual.channel)
             .filter(|id| self.refresh_channels.get(id).is_some_and(|at| now >= *at));
-        let updates: Vec<_> = self
+        let mut updates: Vec<_> = self
             .channels
             .iter()
             .filter(|c| {
@@ -147,10 +162,29 @@ impl Mining {
             })
             .cloned()
             .collect();
+        if watchtime {
+            // Stable ties retain saved order. A slow failing batch must not jump
+            // ahead of identities that have yet to receive their first lookup.
+            updates.sort_by_key(|c| self.refresh_channels[&c.identity.id]);
+            updates.truncate(crate::twitch::channels::STREAMER_BATCH);
+        }
         if !updates.is_empty() {
             let client = self.client.clone();
             self.spawn(JobKind::Update, async move {
                 let mut updates = updates;
+                if watchtime {
+                    let result = tokio::time::timeout(
+                        Duration::from_secs(30),
+                        client.streamer_updates(&updates),
+                    )
+                    .await
+                    .unwrap_or(Err(TwitchError::Network));
+                    return Job::Streamers {
+                        ids: updates.iter().map(|c| c.identity.id).collect(),
+                        requested_at: now,
+                        result,
+                    };
+                }
                 let requested_at = Instant::now();
                 let result = if manual_update.is_some() {
                     client.update_manual_channel(&mut updates[0]).await
@@ -169,14 +203,10 @@ impl Mining {
     }
 
     async fn schedule_discovery(&mut self, settings: &Settings, now: Instant) {
-        if [
-            JobKind::Inventory,
-            JobKind::Channels,
-            JobKind::Update,
-            JobKind::Notification,
-        ]
-        .iter()
-        .any(|kind| self.busy.contains(kind))
+        if [JobKind::Inventory, JobKind::Channels, JobKind::Notification]
+            .iter()
+            .any(|kind| self.busy.contains(kind))
+            || (!settings.watchtime() && self.busy.contains(&JobKind::Update))
         {
             return;
         }
@@ -198,7 +228,7 @@ impl Mining {
             });
             return;
         }
-        if self.channels_dirty {
+        if self.channels_dirty && !settings.watchtime() {
             self.channels_dirty = false;
             let client = self.client.clone();
             let campaigns = self.campaigns.clone();

@@ -194,8 +194,8 @@ embed it and run without a build tool/runtime companion. Production builds never
 - Bulk pause/resume and preference copying capture target IDs and settings revisions. Apply
   each independently and report partial failures. Copy games/order, priority, automatic reward
   rules, insufficient-time skipping, ignores and reward types. Copying auto-claim is explicit.
-  Do not copy pause, reward targets, manual selection, credentials, history, display filters,
-  Connection or Telegram settings.
+  Do not copy pause, mining mode, saved streamers, reward targets, manual selection,
+  credentials, history, display filters, Connection or Telegram settings.
 - One Telegram bot handles all accounts. `/accounts` offers an owner-only paginated selector,
   independent of the viewed UI account; existing commands target that saved selection. Inline
   selections require a fresh issued nonce, matching private owner and bot identity and a valid
@@ -235,7 +235,28 @@ embed it and run without a build tool/runtime companion. Production builds never
 
 ## Mining contracts
 
-- Discovery does not select games. `games_to_watch` is the ordered Unicode-casefolded
+- Each account saves `mining_mode` (default `drops`) and `streamers_to_watch` independently
+  of game and reward preferences. Smart priority and starred rewards affect only Drops.
+  In `watchtime`, watch one live saved streamer at a time,
+  in list order, regardless of inventory, game or Drops support. Switch as soon as a higher
+  priority goes live, subject to normal failed-stream cooldowns. Wait if none are live.
+  Entering Watchtime ends pending and active manual selections. Returning to Drops restores
+  game-based discovery. Carry an in-memory mode revision through saves, manual commands,
+  publication and network renewal so even a coalesced round trip ends prior selections.
+  Cancel obsolete channel reads and progress polls on mode or
+  Watchtime list changes. Discard late results, preserving accepted claims.
+- Save only bounded, unique Twitch IDs, logins and display names from search, up to the
+  existing 199-channel limit. Check IDs on live resolution so a reassigned login cannot
+  redirect a watch. Subscribe to saved channels including offline ones. Resolve StreamInfo
+  in batches of 20 with a 30-second timeout. Recheck every five minutes even if inventory
+  fails. Keep live broadcasts through metadata changes. Process the oldest due checks
+  first, retry unresolved rows independently and propagate authentication failures.
+  Wait for pending streamer checks to settle before reporting recovery in Activity.
+  Reuse playback, beacons and pause.
+  Keep inventory, PubSub account evidence and enabled claims running. Watchtime never
+  estimates or polls for Drop progress, displays a reward, connects to chat or promises
+  that Twitch Recap or a chatbot will credit time.
+- In Drops mode, discovery does not select games. `games_to_watch` is the ordered Unicode-casefolded
   automatic allowlist. Opt-in auto_mine_badges/auto_mine_emotes default false and add matching
   watch rewards from other games, with dependency closure and existing benefit/ignore rules.
   Selected games outrank these optional rewards, which rank by soonest campaign end.
@@ -330,16 +351,18 @@ embed it and run without a build tool/runtime companion. Production builds never
   channels and eligible rewards from selected games, opted-in types or a reward target.
   Offline/ineligible streams yield even at tied fallback priority. Preserve nullable viewer
   counts and the watching row during rebuilds.
-- Channels publishes eligible automatic streams (including targeted rewards) plus the explicitly selected
-  manual channel. Directory discovery requests and consumes at most 100 streams per eligible game;
+- In Drops mode, Channels publishes eligible automatic streams (including targeted rewards)
+  plus the explicitly selected manual channel. Directory discovery requests and consumes
+  at most 100 streams per eligible game;
   retain the overall 199-channel bound and existing PubSub limits. Rank automatic candidates before the channel limit using matching campaign
   priority, including actual-ACL special-category streams. Mine channel accepts a validated
   Twitch login/root URL and resolves it with owned bounded work independently of inventory.
   Channel search uses authenticated Helix search with at most 20 live/offline results, sharing
   the owned, bounded game-query queue and generation cancellation through HTTP and native IPC.
-  Search only while the manual picker is open; debounce and cancel superseded requests. Keep
-  exact-login/URL submission available when search misses a channel or fails. Search results
-  do not expand mining subscriptions. Validate Twitch CDN avatars and show them in the picker
+  Search only while the manual or streamer picker is open. Debounce and cancel superseded
+  requests. Keep exact-login/URL submission available for manual watches when search misses
+  a channel or fails. Require a matching directory identity to save a Watchtime priority.
+  Search results do not expand mining subscriptions. Validate Twitch CDN avatars and show them in the picker
   and Channels, with a fallback for missing art; never persist this metadata.
   Manual selection accepts an existing offline identity and waits for it to go live. Watching
   requires a live identity, not catalog coverage, selected games, a drops tag or local reward eligibility. Do not persist game selections or fabricate reward progress.
@@ -368,7 +391,9 @@ embed it and run without a build tool/runtime companion. Production builds never
   Keep signed URLs/tokens out of logs, snapshots and storage. Retain successful segment checks
   across same-broadcast metadata refreshes; reset on stream/selection/network generation changes.
   Own and cancel playback work on pause, deselection, offline/changed streams, cache clear and
-  shutdown. Manual timers and shared watch eligibility still apply. Playback acknowledgements
+  shutdown. Recheck saved settings after publication before scheduling a watch. A new
+  broadcast on the same channel cancels old beacons and resets the failure count and deadlines.
+  Manual timers and shared watch eligibility still apply. Playback acknowledgements
   never confirm or estimate minutes, accelerate beacon/progress polling or imply claim success.
   Confirm via PubSub or CurrentDrop, distinguish
   estimates, and recover at 15 unconfirmed estimates. Only currently eligible drop progress
@@ -752,7 +777,12 @@ embed it and run without a build tool/runtime companion. Production builds never
   worker publishes its resumed state. Never combine resumed settings with a paused subtitle.
   Browser titles show confirmed percentage and game, or Paused/Idle/Disconnected, separated
   from Drops Miner by a hyphen. Never use estimates or invent unknown progress.
-- Mining: watching information only in Now mining, no status subtitle or Recent activity. Channels
+- Mining has a per-account Drops / Watchtime control beside the heading. Keep it compact
+  on phones with a 44px touch target extending beyond the visible switch. Wait for the
+  account publication before switching views. Watchtime shows Now watching and one saved
+  list with live/offline or unknown status. Use the existing channel search and shared
+  pointer, touch and keyboard ordering controls. Game actions still edit Drops preferences.
+- In Drops mode, show watching information only in Now mining, no status subtitle or Recent activity. Channels
   and Up next have equal desktop dimensions and internal scrolling; stack on narrow screens and
   preserve access on short windows. Show confirmed values without redundant labels
   or the Watching for this reward caption. Put the current reward's Last confirmed timestamp

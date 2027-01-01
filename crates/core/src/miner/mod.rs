@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     app::{Application as App, Command, CommandRequest, message},
-    config::Settings,
+    config::{MiningMode, Settings},
     domain::{Campaign, Channel, Drop, MAX_ESTIMATED_MINUTES, wanted_items},
     dto::{InventoryStatus, Login, ManualMode, RefreshState},
     store::{ClaimJournal, PendingClaim},
@@ -42,6 +42,7 @@ use crate::{
 
 const WATCH_INTERVAL: Duration = Duration::from_secs(59);
 const PROGRESS_DELAY: Duration = Duration::from_secs(20);
+const STREAMER_CHECK_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const CHANNEL_DELAY: Duration = Duration::from_secs(2);
 const FAILED_CHANNEL_COOLDOWN: Duration = Duration::from_secs(600);
 
@@ -54,6 +55,7 @@ struct Intent {
     clear: u64,
     settings: u64,
     manual_revision: u64,
+    mode_revision: u64,
     target: WatchTarget,
 }
 
@@ -130,6 +132,8 @@ struct Mining {
     campaigns: Vec<Campaign>,
     channels: Vec<Channel>,
     channels_loaded: bool,
+    mode: MiningMode,
+    channel_reads: CancellationToken,
     status: InventoryStatus,
     watching: Option<u64>,
     paused: bool,
@@ -151,6 +155,7 @@ struct Mining {
     channels_dirty: bool,
     publish: bool,
     next_refresh: Instant,
+    next_streamer_check: Instant,
     next_watch: Instant,
     poll_at: Option<Instant>,
     last_progress: Option<(String, Instant)>,
@@ -242,6 +247,8 @@ impl Mining {
             campaigns: vec![],
             channels: vec![],
             channels_loaded: false,
+            mode: MiningMode::Drops,
+            channel_reads: CancellationToken::new(),
             status: InventoryStatus::default(),
             watching: None,
             paused: false,
@@ -263,6 +270,7 @@ impl Mining {
             channels_dirty: false,
             publish: false,
             next_refresh: now,
+            next_streamer_check: now + STREAMER_CHECK_INTERVAL,
             next_watch: now,
             poll_at: None,
             last_progress: None,
@@ -311,16 +319,29 @@ impl Mining {
                 self.set_transition();
             }
             let settings = self.app.settings.read().await.clone();
+            // A settings write may finish before its command reaches the supervisor.
+            self.sync_channel_source(&settings, pool);
             self.reselect(&settings).await;
-            if self.publish {
-                self.publish(&settings).await?;
-                self.publish = false;
-            }
-            if Instant::now() >= self.next_retry {
-                self.schedule(&settings).await;
-            }
-            self.schedule_playback(&settings);
+            self.publish_and_schedule(&settings).await?;
         }
+    }
+
+    async fn publish_and_schedule(&mut self, settings: &Settings) -> Result<(), TwitchError> {
+        if self.publish {
+            self.publish(settings).await?;
+            self.publish = false;
+        }
+        // Archiving and discovery can both yield to a settings save. Leave the
+        // next selection to the worker loop before starting any obsolete work.
+        if Instant::now() >= self.next_retry && *self.app.settings.read().await == *settings {
+            self.schedule(settings).await;
+        }
+        let app = self.app.clone();
+        let current = app.settings.read().await;
+        if *current == *settings {
+            self.schedule_playback(settings);
+        }
+        Ok(())
     }
 
     async fn apply_intent(&mut self, pool: &PubSub) {
@@ -361,15 +382,12 @@ impl Mining {
                 intent.clear != self.seen.clear || !self.busy.contains(&JobKind::Inventory);
             self.next_retry = Instant::now();
         }
+        let settings = self.app.settings.read().await.clone();
+        self.sync_channel_source(&settings, pool);
         if intent.settings != self.seen.settings {
             self.channels_dirty = true;
             self.publish = true;
-            let minutes = self
-                .app
-                .settings
-                .read()
-                .await
-                .minimum_refresh_interval_minutes;
+            let minutes = settings.minimum_refresh_interval_minutes;
             self.next_refresh = self.last_inventory + Duration::from_secs(u64::from(minutes) * 60);
         }
         self.apply_manual(&intent);

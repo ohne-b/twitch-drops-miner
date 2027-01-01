@@ -158,6 +158,13 @@ impl Application {
         if self.snapshot.read().await.login.user_id.is_none() {
             return Err(AppError::LoginRequired);
         }
+        let mode_revision = {
+            let settings = self.settings.read().await;
+            if settings.watchtime() {
+                return Err(AppError::InvalidRequest);
+            }
+            settings.mode_revision
+        };
         if selection
             .duration_minutes
             .is_some_and(|m| !(1..=1440).contains(&m))
@@ -173,7 +180,9 @@ impl Application {
         if let Some(channel) = selection.channel {
             let login =
                 crate::twitch::channels::channel_login(&channel).ok_or(AppError::InvalidChannel)?;
-            return self.command(Command::MineChannel(login, duration)).await;
+            return self
+                .command(Command::MineChannel(login, duration, mode_revision))
+                .await;
         }
         let channel_id = selection.channel_id.ok_or(AppError::InvalidRequest)?;
         if !self
@@ -186,7 +195,7 @@ impl Application {
         {
             return Err(AppError::ChannelNotFound);
         }
-        self.command(Command::SelectChannel(channel_id, duration))
+        self.command(Command::SelectChannel(channel_id, duration, mode_revision))
             .await
     }
 
@@ -230,6 +239,58 @@ impl Application {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn watchtime_switch_clears_the_old_watch_and_rejects_stale_manual_actions() {
+        let directory = tempfile::tempdir().unwrap();
+        let (app, _commands) = Application::open(directory.path().into()).unwrap();
+        {
+            let mut state = app.snapshot.write().await;
+            state.login.user_id = Some(42);
+            state.mining.channel_id = Some(1);
+            state.channels.push(crate::dto::ChannelView {
+                id: 1,
+                watching: true,
+                ..Default::default()
+            });
+            state.manual_mode.active = true;
+            let campaign = crate::domain::Campaign::parse(
+                &crate::twitch::tests::campaign_json("one"),
+                &Default::default(),
+                chrono::Utc::now(),
+            )
+            .unwrap();
+            state.current_drop = Some(campaign.progress(&campaign.drops[0]));
+        }
+        let saved = app.change_settings(|current| current.values.patched(&json!({
+            "mining_mode":"watchtime","streamers_to_watch":[{"id":2,"login":"harbor","name":"Harbor"}]
+        })).map_err(|_| AppError::InvalidSettings)).await.unwrap();
+        {
+            let state = app.snapshot.read().await;
+            assert!(state.channels.is_empty());
+            assert!(state.current_drop.is_none());
+            assert!(state.mining.channel_id.is_none());
+            assert!(!state.manual_mode.active);
+        }
+        assert!(matches!(
+            app.select_channel(ChannelSelection {
+                channel_id: None,
+                channel: Some("other".into()),
+                duration_minutes: None,
+            })
+            .await,
+            Err(AppError::InvalidRequest)
+        ));
+        assert!(matches!(
+            app.update_settings(json!({"revision":"old","mining_mode":"drops"}))
+                .await,
+            Err(AppError::SettingsConflict)
+        ));
+        assert_eq!(
+            serde_json::to_value(app.data.settings().unwrap()).unwrap(),
+            serde_json::to_value(saved.values).unwrap()
+        );
+    }
 
     #[tokio::test]
     async fn game_queries_validate_and_use_the_owned_network_queue() {

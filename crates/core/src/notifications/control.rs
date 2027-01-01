@@ -192,7 +192,11 @@ fn status(snapshot: &Snapshot) -> String {
             MiningState::Unknown => "unknown",
         }
     };
-    let label = if state == "watching" {
+    let label = if snapshot.settings.values.watchtime() && state == "no_selection" {
+        message("status.watchtime_empty", &[])
+    } else if snapshot.settings.values.watchtime() && state == "waiting_channel" {
+        message("status.watchtime_waiting", &[])
+    } else if state == "watching" {
         text("watching", &[])
     } else {
         message(&format!("gui.redesign.mining_state_{state}"), &[])

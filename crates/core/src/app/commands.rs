@@ -56,8 +56,8 @@ pub enum DirectoryRequest {
 pub enum Command {
     Refresh { clear_cache: bool },
     SettingsChanged,
-    SelectChannel(u64, Option<Duration>),
-    MineChannel(String, Option<Duration>),
+    SelectChannel(u64, Option<Duration>, u64),
+    MineChannel(String, Option<Duration>, u64),
     ExitManual,
     ConfirmOAuth,
     Logout,
