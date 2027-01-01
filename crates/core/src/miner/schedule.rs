@@ -129,6 +129,17 @@ impl Mining {
     }
 
     fn schedule_channel_update(&mut self, now: Instant) -> bool {
+        let watchtime = self.mode == MiningMode::Watchtime;
+        // PubSub can miss transitions during reconnects. Neither inventory
+        // availability nor successful beacon delivery proves a stream is live.
+        if watchtime && now >= self.next_streamer_check {
+            self.next_streamer_check = now + STREAMER_CHECK_INTERVAL;
+            for channel in &self.channels {
+                self.refresh_channels
+                    .entry(channel.identity.id)
+                    .or_insert(now);
+            }
+        }
         if self.busy.contains(&JobKind::Update) || self.refresh_channels.is_empty() {
             return false;
         }
@@ -136,8 +147,7 @@ impl Mining {
             .manual
             .map(|manual| manual.channel)
             .filter(|id| self.refresh_channels.get(id).is_some_and(|at| now >= *at));
-        let watchtime = self.mode == MiningMode::Watchtime;
-        let updates: Vec<_> = self
+        let mut updates: Vec<_> = self
             .channels
             .iter()
             .filter(|c| {
@@ -147,13 +157,14 @@ impl Mining {
                         .get(&c.identity.id)
                         .is_some_and(|at| now >= *at)
             })
-            .take(if watchtime {
-                crate::twitch::channels::STREAMER_BATCH
-            } else {
-                usize::MAX
-            })
             .cloned()
             .collect();
+        if watchtime {
+            // Stable ties retain saved order. A slow failing batch must not jump
+            // ahead of identities that have yet to receive their first lookup.
+            updates.sort_by_key(|c| self.refresh_channels[&c.identity.id]);
+            updates.truncate(crate::twitch::channels::STREAMER_BATCH);
+        }
         if !updates.is_empty() {
             let client = self.client.clone();
             self.spawn(JobKind::Update, async move {

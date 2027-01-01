@@ -293,3 +293,85 @@ async fn metadata_changes_keep_the_top_live_broadcast_even_when_refresh_fails() 
     assert_eq!(miner.watching, Some(10));
     pool.close().await;
 }
+
+#[tokio::test]
+async fn missed_stream_down_is_reconciled_without_successful_inventory_or_beacon_failures() {
+    let server = MockServer::start().await;
+    gql_mock(&server, |query| {
+        if query["variables"]["channel"] == "first" {
+            return json!({"data":{"user":{"id":"20","stream":null}}});
+        }
+        live_stream(query)
+    })
+    .await;
+    let (_dir, mut miner, intent, mut pool) = miner(&server).await;
+    let mut settings = priorities();
+    settings.minimum_refresh_interval_minutes = 1440;
+    save(&mut miner, &intent, &pool, &settings).await;
+    for channel in &mut miner.channels {
+        channel.broadcast_id = Some("old".into());
+    }
+    miner.refresh_channels.clear();
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(20));
+    miner
+        .complete(
+            Job::Inventory {
+                result: Err(TwitchError::Network),
+                refresh_sequence: 1,
+                requested_at: Utc::now(),
+            },
+            &pool,
+        )
+        .await
+        .unwrap();
+    miner.next_watch = Instant::now() + WATCH_INTERVAL;
+    miner.next_streamer_check = Instant::now();
+    miner.schedule(&settings).await;
+    assert!(miner.busy.contains(&JobKind::Update));
+    finish_job(&mut miner, &pool).await;
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(10));
+    assert!(miner.next_streamer_check > Instant::now());
+    assert!(miner.refresh_channels.is_empty());
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn slow_failed_batches_do_not_starve_lower_priorities() {
+    let server = MockServer::start().await;
+    gql_mock(&server, |query| {
+        if query["variables"]["channel"] != "user41" {
+            return json!({"errors":[{"message":"resolver failed"}]});
+        }
+        json!({"data":{"user":{"id":"41","stream":{"id":"live"}}}})
+    })
+    .await;
+    let (_dir, mut miner, intent, mut pool) = miner(&server).await;
+    let mut settings = priorities();
+    settings.streamers_to_watch = (1..=41)
+        .map(|id| ChannelIdentity {
+            id,
+            login: format!("user{id}"),
+            name: format!("User{id}"),
+        })
+        .collect();
+    save(&mut miner, &intent, &pool, &settings).await;
+    // Both failed batches have become due again while the last row waited.
+    let now = Instant::now();
+    for (&id, due) in &mut miner.refresh_channels {
+        *due = now
+            - Duration::from_secs(if id <= 20 {
+                20
+            } else if id <= 40 {
+                10
+            } else {
+                40
+            });
+    }
+    miner.schedule(&settings).await;
+    finish_job(&mut miner, &pool).await;
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(41));
+    pool.close().await;
+}

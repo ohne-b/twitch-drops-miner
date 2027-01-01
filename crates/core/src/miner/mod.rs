@@ -42,6 +42,7 @@ use crate::{
 
 const WATCH_INTERVAL: Duration = Duration::from_secs(59);
 const PROGRESS_DELAY: Duration = Duration::from_secs(20);
+const STREAMER_CHECK_INTERVAL: Duration = Duration::from_secs(5 * 60);
 const CHANNEL_DELAY: Duration = Duration::from_secs(2);
 const FAILED_CHANNEL_COOLDOWN: Duration = Duration::from_secs(600);
 
@@ -153,6 +154,7 @@ struct Mining {
     channels_dirty: bool,
     publish: bool,
     next_refresh: Instant,
+    next_streamer_check: Instant,
     next_watch: Instant,
     poll_at: Option<Instant>,
     last_progress: Option<(String, Instant)>,
@@ -267,6 +269,7 @@ impl Mining {
             channels_dirty: false,
             publish: false,
             next_refresh: now,
+            next_streamer_check: now + STREAMER_CHECK_INTERVAL,
             next_watch: now,
             poll_at: None,
             last_progress: None,

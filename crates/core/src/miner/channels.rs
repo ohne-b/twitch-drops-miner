@@ -17,6 +17,7 @@ impl Mining {
             self.lookup = None;
             self.refresh_channels.clear();
             self.next_retry = Instant::now();
+            self.next_streamer_check = Instant::now() + STREAMER_CHECK_INTERVAL;
         }
         if settings.watchtime() {
             if !switched

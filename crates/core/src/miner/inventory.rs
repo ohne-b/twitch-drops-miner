@@ -45,16 +45,7 @@ impl Mining {
         self.set_transition();
         self.next_refresh =
             now + Duration::from_secs(u64::from(settings.minimum_refresh_interval_minutes) * 60);
-        if settings.watchtime() {
-            // Recover missed online/offline events without discarding a live watch.
-            for channel in &self.channels {
-                self.refresh_channels
-                    .entry(channel.identity.id)
-                    .or_insert(now);
-            }
-        } else {
-            self.channels_dirty = true;
-        }
+        self.channels_dirty = !settings.watchtime();
         self.publish_snapshot(settings, Some(refresh_sequence))
             .await?;
         self.publish = false;
