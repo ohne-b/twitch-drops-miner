@@ -570,11 +570,16 @@ async fn queued_mode_round_trip_supersedes_manual_watches_and_lookups_across_ren
         assert!(miner.manual.is_none() && miner.manual_pending.is_none() && miner.lookup.is_none());
         assert!(miner.watching.is_none() && miner.channels.is_empty());
     }
-    // A genuinely new manual command still works in the new Drops session.
+    // The old directory job can finish after a genuinely new manual selection
+    // arrives, before the worker has processed the intervening settings saves.
+    miner.restore(&saved);
+    let requested_at = Instant::now();
     intent.send_modify(|v| {
         v.mode_revision = current.mode_revision;
         v.select(WatchTarget::Login("fresh".into(), None));
     });
+    miner.replace_channels(vec![channel], requested_at, &pool);
+    assert_eq!(miner.seen.manual_revision, saved.seen.manual_revision);
     miner.apply_intent(&pool).await;
     assert_eq!(miner.manual_pending.as_deref(), Some("fresh"));
     pool.close().await;
