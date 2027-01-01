@@ -84,6 +84,7 @@ export interface Channel {
   drops_enabled: boolean;
   acl_based: boolean;
   watching: boolean;
+  watchtime_only?: boolean;
 }
 export interface Filters {
   game_name_search: string[];
@@ -96,7 +97,7 @@ export interface Settings {
   game_metadata: GameMetadata[];
   revision?: string;
   games_to_watch: string[];
-  mining_mode: 'drops' | 'watchtime';
+  mining_mode: 'hybrid' | 'drops' | 'watchtime';
   streamers_to_watch: Streamer[];
   mining_paused: boolean;
   auto_claim_drops: boolean;
@@ -203,6 +204,7 @@ export interface InventoryRefresh {
 export interface Snapshot {
   account_id?: string;
   mining?: {
+    watchtime?: boolean;
     state:
       | 'unknown'
       | 'account_required'

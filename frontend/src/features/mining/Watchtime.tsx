@@ -17,14 +17,28 @@ export default function Watchtime({
   paused: boolean;
   pauseButton: ReactNode;
 }) {
-  const { data, connected, autosave } = useMiner();
   const t = useT();
-  const [open, setOpen] = useState(false);
-  const list = useRef<HTMLDivElement>(null);
+  return (
+    <>
+      <section className="panel shrink-0 p-4 md:px-5 md:py-6" aria-labelledby="mining-heading">
+        <div className="mb-4 flex items-center justify-between gap-3 md:mb-5">
+          <h2 id="mining-heading" className="section-title">
+            {t(paused ? 'paused' : 'now_watching')}
+          </h2>
+          {pauseButton}
+        </div>
+        <WatchtimeDetails paused={paused} />
+      </section>
+      <ChannelPanel />
+    </>
+  );
+}
+
+export function WatchtimeDetails({ paused }: { paused: boolean }) {
+  const { data, connected } = useMiner();
+  const t = useT();
   if (!data) return null;
   const saved = data.settings.streamers_to_watch;
-  const streamers = autosave.draft?.streamers_to_watch ?? saved;
-  const channels = new Map(data.channels.map((channel) => [channel.id, channel]));
   const watching =
     connected && data.login.user_id && !paused && data.mining?.state === 'watching'
       ? data.channels.find(
@@ -32,6 +46,62 @@ export default function Watchtime({
             channel.watching && channel.online && saved.some((item) => item.id === channel.id),
         )
       : undefined;
+
+  return watching ? (
+    <div className="flex items-center gap-4">
+      <Art url={watching.avatar_url} className="size-14" avatar />
+      <div className="min-w-0">
+        <ChannelLink channel={watching} className="text-lg font-semibold" />
+        {watching.game && <p className="muted mt-1">{watching.game}</p>}
+      </div>
+    </div>
+  ) : (
+    <Empty
+      className="py-5"
+      title={t(
+        !connected
+          ? 'tab_disconnected'
+          : !data.login.user_id
+            ? 'mining_state_account_required'
+            : paused
+              ? 'watchtime_paused'
+              : !saved.length
+                ? 'watchtime_start'
+                : data.mining?.state === 'waiting_channel'
+                  ? 'watchtime_waiting'
+                  : 'checking_streamers',
+      )}
+    >
+      {!data.login.user_id && (
+        <Link className="button" to="/settings#account">
+          {t('account')}
+        </Link>
+      )}
+    </Empty>
+  );
+}
+
+export function ChannelPanel({
+  count,
+  controls,
+  search,
+  children,
+}: {
+  count?: number;
+  controls?: ReactNode;
+  search?: ReactNode;
+  children?: ReactNode;
+}) {
+  const { data, connected, autosave } = useMiner();
+  const t = useT();
+  const [view, setView] = useState<'channels' | 'streamers'>('channels');
+  const [open, setOpen] = useState(false);
+  const list = useRef<HTMLDivElement>(null);
+  if (!data) return null;
+  const mode = data.settings.mining_mode ?? 'hybrid';
+  const priorities = mode === 'watchtime' || (mode === 'hybrid' && view === 'streamers');
+  const streamers = autosave.draft?.streamers_to_watch ?? data.settings.streamers_to_watch;
+  const channels = new Map(priorities ? data.channels.map((channel) => [channel.id, channel]) : []);
 
   function add(streamer: Streamer) {
     if (streamers.some((item) => item.id === streamer.id || item.login === streamer.login))
@@ -42,60 +112,61 @@ export default function Watchtime({
   }
 
   return (
-    <>
-      <section className="panel shrink-0 p-4 md:px-5 md:py-6" aria-labelledby="mining-heading">
-        <div className="mb-4 flex items-center justify-between gap-3 md:mb-5">
-          <h2 id="mining-heading" className="section-title">
-            {t(paused ? 'paused' : 'now_watching')}
-          </h2>
-          {pauseButton}
-        </div>
-        {watching ? (
-          <div className="flex items-center gap-4">
-            <Art url={watching.avatar_url} className="size-14" avatar />
-            <div className="min-w-0">
-              <ChannelLink channel={watching} className="text-lg font-semibold" />
-              {watching.game && <p className="muted mt-1">{watching.game}</p>}
+    <section
+      className={`panel flex min-h-0 flex-col overflow-hidden ${mode === 'watchtime' ? 'xl:min-h-[220px] xl:flex-1 xl:[contain:size]' : 'order-2 xl:order-1'}`}
+    >
+      <div className="shrink-0 space-y-4 border-b border-divider p-4">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          {mode === 'hybrid' ? (
+            <div className="flex items-center gap-1">
+              <div
+                role="group"
+                aria-label={t('channel_lists')}
+                className="flex rounded-md border border-divider p-0.5"
+              >
+                {(['channels', 'streamers'] as const).map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    id={`${value}-heading`}
+                    className="mining-option max-[380px]:px-1"
+                    aria-pressed={view === value}
+                    onClick={() => setView(value)}
+                  >
+                    {t(value === 'channels' ? 'gui.channels.name' : 'streamers')}
+                  </button>
+                ))}
+              </div>
+              <HelpButton label={t('mode_hybrid')} text={t('hybrid_help')} />
             </div>
-          </div>
-        ) : (
-          <Empty
-            className="py-5"
-            title={t(
-              !connected
-                ? 'tab_disconnected'
-                : !data.login.user_id
-                  ? 'mining_state_account_required'
-                  : paused
-                    ? 'watchtime_paused'
-                    : !saved.length
-                      ? 'watchtime_start'
-                      : data.mining?.state === 'waiting_channel'
-                        ? 'watchtime_waiting'
-                        : 'checking_streamers',
-            )}
-          >
-            {!data.login.user_id && (
-              <Link className="button" to="/settings#account">
-                {t('account')}
-              </Link>
-            )}
-          </Empty>
-        )}
-      </section>
-      <section className="panel flex min-h-0 flex-col overflow-hidden xl:min-h-[220px] xl:flex-1 xl:[contain:size]">
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-divider p-4">
-          <div className="flex items-center gap-1">
-            <h2 id="streamers-heading" className="section-title">
-              {t('streamers')}
+          ) : priorities ? (
+            <div className="flex items-center gap-1">
+              <h2 id="streamers-heading" className="section-title">
+                {t('streamers')}
+              </h2>
+              <HelpButton label={t('streamer_priorities')} text={t('streamer_help')} />
+            </div>
+          ) : (
+            <h2 id="channels-heading" className="section-title">
+              {t('gui.channels.name')}
             </h2>
-            <HelpButton label={t('streamer_priorities')} text={t('streamer_help')} />
-          </div>
-          <div className="flex items-center gap-3">
-            <span className="muted tabular-nums">{streamers.length}</span>
-            <ChannelPicker open={open} onOpenChange={setOpen} onAdd={add} />
+          )}
+          <div className="ms-auto flex items-center gap-3">
+            <span
+              className={`muted tabular-nums ${mode === 'hybrid' ? 'max-[380px]:sr-only' : ''}`}
+            >
+              {priorities ? streamers.length : count}
+            </span>
+            {priorities ? (
+              <ChannelPicker open={open} onOpenChange={setOpen} onAdd={add} />
+            ) : (
+              controls
+            )}
           </div>
         </div>
+        {!priorities && search}
+      </div>
+      {priorities ? (
         <div
           id="streamers-list"
           ref={list}
@@ -115,7 +186,11 @@ export default function Watchtime({
             >
               {(item) => {
                 const channel = connected && data.login.user_id ? channels.get(item.id) : undefined;
-                const current = item.id === watching?.id;
+                const current =
+                  channel?.watching &&
+                  channel.online &&
+                  !data.settings.mining_paused &&
+                  data.mining?.state === 'watching';
                 return (
                   <>
                     <Art url={channel?.avatar_url} avatar />
@@ -144,7 +219,9 @@ export default function Watchtime({
             </PriorityList>
           </fieldset>
         </div>
-      </section>
-    </>
+      ) : (
+        children
+      )}
+    </section>
   );
 }
