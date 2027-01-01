@@ -126,6 +126,44 @@ async fn watchtime_reorders_preempts_and_waits_without_falling_back_to_games() {
 }
 
 #[tokio::test]
+async fn inventory_publication_cannot_restore_a_removed_streamer_before_channel_sync() {
+    let server = MockServer::start().await;
+    gql_mock(&server, live_stream).await;
+    let (_dir, mut miner, intent, mut pool) = miner(&server).await;
+    let mut settings = priorities();
+    save(&mut miner, &intent, &pool, &settings).await;
+    miner.schedule(&settings).await;
+    finish_job(&mut miner, &pool).await;
+    miner.reselect(&settings).await;
+    miner.publish(&settings).await.unwrap();
+    assert_eq!(miner.app.snapshot.read().await.mining.channel_id, Some(20));
+
+    // Inventory can finish with the new settings before the worker gets the edit.
+    let (sequence, _) = miner.app.begin_inventory_refresh().await;
+    settings.streamers_to_watch.remove(0);
+    miner
+        .app
+        .change_settings(|_| Ok(settings.clone()))
+        .await
+        .unwrap();
+    miner
+        .publish_snapshot(&settings, Some(sequence))
+        .await
+        .unwrap();
+    {
+        let state = miner.app.snapshot.read().await;
+        assert_eq!(state.inventory_refresh.state, RefreshState::Refreshed);
+        assert!(state.mining.channel_id.is_none());
+        assert!(state.channels.iter().all(|c| c.id != 20));
+    }
+    miner.apply_intent(&pool).await;
+    miner.reselect(&settings).await;
+    miner.publish(&settings).await.unwrap();
+    assert_eq!(miner.app.snapshot.read().await.mining.channel_id, Some(10));
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn watchtime_reuses_beacons_without_polling_or_estimating_drops_and_respects_pause() {
     let server = MockServer::start().await;
     gql_mock(&server, live_stream).await;

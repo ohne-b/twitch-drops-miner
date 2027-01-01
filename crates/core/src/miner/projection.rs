@@ -158,15 +158,16 @@ impl Mining {
         {
             let mut state = self.app.snapshot.write().await;
             state.campaigns = campaigns;
-            // Archive work can overlap a mode change. Keep the new selection's
-            // placeholder until its own publication, but finish inventory normally.
+            // Inventory can read a new list before the worker syncs its channels,
+            // or finish archiving after a save. Only publish a matching selection.
             let saved = &state.settings.values;
             if self.mode == settings.mining_mode
                 && self.seen.mode_revision == saved.mode_revision
                 && settings.mode_revision == saved.mode_revision
                 && saved.mining_mode == settings.mining_mode
                 && (!settings.watchtime()
-                    || saved.streamers_to_watch == settings.streamers_to_watch)
+                    || (saved.streamers_to_watch == settings.streamers_to_watch
+                        && self.matches_streamers(saved)))
             {
                 if settings.watchtime() {
                     state.status = match mining.state {

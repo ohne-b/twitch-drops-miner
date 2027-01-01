@@ -2,6 +2,15 @@ use super::*;
 use crate::twitch::channels::MAX_CHANNELS;
 
 impl Mining {
+    pub(super) fn matches_streamers(&self, settings: &Settings) -> bool {
+        self.channels_loaded
+            && self
+                .channels
+                .iter()
+                .map(|c| (c.identity.id, &c.identity.login))
+                .eq(settings.streamers_to_watch.iter().map(|s| (s.id, &s.login)))
+    }
+
     /// Watchtime subscribes to saved broadcasters, including offline ones. Reordering
     /// keeps live stream evidence and never depends on campaign discovery.
     pub(super) fn sync_channel_source(&mut self, settings: &Settings, pool: &PubSub) {
@@ -22,14 +31,7 @@ impl Mining {
             self.next_streamer_check = Instant::now() + STREAMER_CHECK_INTERVAL;
         }
         if settings.watchtime() {
-            if !switched
-                && self.channels_loaded
-                && self
-                    .channels
-                    .iter()
-                    .map(|c| (c.identity.id, &c.identity.login))
-                    .eq(settings.streamers_to_watch.iter().map(|s| (s.id, &s.login)))
-            {
+            if self.matches_streamers(settings) {
                 return;
             }
             let mut known: HashMap<_, _> = self
