@@ -87,8 +87,8 @@ pub struct RewardTarget {
 }
 
 impl RewardTarget {
-    fn valid(&self) -> bool {
-        [&self.campaign_id, &self.drop_id].into_iter().all(|id| {
+    pub(crate) fn valid_ids(campaign_id: &str, drop_id: &str) -> bool {
+        [campaign_id, drop_id].into_iter().all(|id| {
             !id.trim().is_empty() && id.len() <= 1024 && !id.chars().any(char::is_control)
         })
     }
@@ -181,10 +181,9 @@ impl Settings {
         self.proxy = self.proxy.trim().to_owned();
         if !(1..=6).contains(&self.connection_quality)
             || !(1..=1440).contains(&self.minimum_refresh_interval_minutes)
-            || self
-                .reward_target
-                .as_ref()
-                .is_some_and(|target| !target.valid())
+            || self.reward_target.as_ref().is_some_and(|target| {
+                !RewardTarget::valid_ids(&target.campaign_id, &target.drop_id)
+            })
             || self.games_to_watch.len() > 1000
             || self.drop_name_blacklist.len() > 1000
             || self

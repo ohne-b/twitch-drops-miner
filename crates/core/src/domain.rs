@@ -4,7 +4,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 
 use crate::{
-    config::{MiningPriorityMode, Settings},
+    config::{MiningPriorityMode, RewardTarget, Settings},
     dto::*,
     policy::{DropPolicy, WatchPriority},
 };
@@ -493,6 +493,7 @@ impl Campaign {
         !self.expired(now)
             && !drop.claimed
             && drop.confirmed_minutes < drop.required_minutes
+            && RewardTarget::valid_ids(&self.id, &drop.id)
             && drop.benefits.iter().any(|benefit| benefit.wanted(settings))
             && policy.reachable(drop)
     }
@@ -1509,6 +1510,18 @@ mod tests {
         assert_ne!(c.mining_priority(&settings, now()), MiningPriority::Target);
         assert!(!c.can_mine(&settings, now()));
         assert!(c.can_mine(&settings, c.drops[0].starts_at));
+    }
+
+    #[test]
+    fn reward_target_is_only_offered_for_ids_that_can_be_saved() {
+        let settings = Settings::default();
+        let mut c = campaign(vec![raw_drop("goal", &[])]);
+        assert!(c.view(&settings, now()).drops[0].can_target);
+        c.id = "c".repeat(1025);
+        assert!(!c.view(&settings, now()).drops[0].can_target);
+        c.id = "c".into();
+        c.drops[0].id = "invalid\nid".into();
+        assert!(!c.view(&settings, now()).drops[0].can_target);
     }
 
     #[test]
