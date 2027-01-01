@@ -59,6 +59,8 @@ pub struct DropView {
     pub can_claim: bool,
     pub is_ignored: bool,
     pub is_mineable: bool,
+    #[serde(default)]
+    pub can_target: bool,
     pub is_skipped: bool,
     pub ignored_reason: Option<String>,
     pub ignored_keyword: Option<String>,
@@ -363,6 +365,7 @@ pub enum Eligibility {
 pub enum PriorityReason {
     #[default]
     SavedOrder,
+    Target,
     ShortEvent,
     EndingSoonest,
     Smart,

@@ -40,8 +40,13 @@ pub struct DropPolicy {
     pub mineable: HashSet<String>,
     pub insufficient_time: HashSet<String>,
     pub needs_time_refresh: bool,
-    remaining: HashMap<String, u32>,
+    paths: HashMap<String, WatchPath>,
     prerequisite_order: Vec<String>,
+}
+
+struct WatchPath {
+    remaining: u32,
+    opens: Option<DateTime<Utc>>,
 }
 
 pub struct WatchPriority {
@@ -52,14 +57,15 @@ pub struct WatchPriority {
 
 impl DropPolicy {
     pub fn evaluate(drops: &[Drop], keywords: &[String]) -> Self {
-        Self::for_targets(drops, keywords, None, |_| true)
+        Self::for_targets(drops, keywords, None, false, |_, _| true)
     }
 
     pub fn for_targets(
         drops: &[Drop],
         keywords: &[String],
-        timing: Option<(&Campaign, DateTime<Utc>)>,
-        target: impl Fn(&Drop) -> bool,
+        window: Option<(&Campaign, DateTime<Utc>)>,
+        skip_insufficient_time: bool,
+        target: impl Fn(&Drop, &Self) -> bool,
     ) -> Self {
         let by_id: HashMap<_, _> = drops.iter().map(|d| (d.id.as_str(), d)).collect();
         let mut dependents: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -105,15 +111,13 @@ impl DropPolicy {
             .filter(|d| d.claimed || d.prerequisites.is_empty())
             .map(|d| d.id.as_str())
             .collect();
-        let mut valid = HashSet::new();
         while let Some(id) = ready.pop_front() {
             let drop = by_id[id];
-            if valid.contains(id)
+            if result.paths.contains_key(id)
                 || !drop.claimed && (!drop.watch_reward() || result.reasons.contains_key(id))
             {
                 continue;
             }
-            valid.insert(id);
             result.prerequisite_order.push(id.to_owned());
             let remaining = if drop.claimed {
                 0
@@ -121,13 +125,28 @@ impl DropPolicy {
                 drop.remaining_minutes().saturating_add(
                     drop.prerequisites
                         .iter()
-                        .filter_map(|p| result.remaining.get(p))
-                        .copied()
+                        .filter_map(|p| result.paths.get(p).map(|path| path.remaining))
                         .max()
                         .unwrap_or(0),
                 )
             };
-            result.remaining.insert(id.to_owned(), remaining);
+            // Resolve timing alongside the graph. Expired or late prerequisites
+            // block a boost even when the optional watch budget check is off.
+            let opens = window.and_then(|(campaign, now)| {
+                if drop.claimed || drop.confirmed_minutes >= drop.required_minutes {
+                    return Some(now);
+                }
+                let start = now.max(campaign.starts_at).max(drop.starts_at);
+                drop.prerequisites
+                    .iter()
+                    .try_fold(start, |start, id| {
+                        result.paths.get(id)?.opens.map(|at| start.max(at))
+                    })
+                    .filter(|start| *start < drop.ends_at.min(campaign.ends_at))
+            });
+            result
+                .paths
+                .insert(id.to_owned(), WatchPath { remaining, opens });
             for child in dependents.get(id).into_iter().flatten() {
                 let count = unresolved.get_mut(child).expect("known dependent");
                 *count = count.saturating_sub(1);
@@ -139,11 +158,15 @@ impl DropPolicy {
         let mut useful: Vec<&str> = drops
             .iter()
             .filter(|d| {
-                !d.claimed && !d.benefits.is_empty() && valid.contains(d.id.as_str()) && target(d)
+                !d.claimed
+                    && !d.benefits.is_empty()
+                    && result.paths.contains_key(&d.id)
+                    && target(d, &result)
             })
             .map(|d| d.id.as_str())
             .collect();
-        if let Some((campaign, now)) = timing
+        if skip_insufficient_time
+            && let Some((campaign, now)) = window
             && !useful.is_empty()
         {
             result.check_time(campaign, now, &by_id, &useful);
@@ -156,7 +179,7 @@ impl DropPolicy {
             }
             // A watch-complete reward awaits claim reconciliation. Its old dependency
             // chain cannot create new watch demand in the timing policy.
-            if timing.is_some() && drop.confirmed_minutes >= drop.required_minutes {
+            if skip_insufficient_time && drop.confirmed_minutes >= drop.required_minutes {
                 continue;
             }
             useful.extend(drop.prerequisites.iter().map(String::as_str));
@@ -230,41 +253,24 @@ impl DropPolicy {
         }
     }
 
+    pub(crate) fn reachable(&self, drop: &Drop) -> bool {
+        self.paths
+            .get(&drop.id)
+            .is_some_and(|path| path.opens.is_some())
+    }
+
     pub fn watch_priorities(
         &self,
         drops: &[Drop],
-        now: DateTime<Utc>,
         target_priority: impl Fn(&Drop) -> Option<(MiningPriority, DateTime<Utc>)>,
     ) -> HashMap<String, WatchPriority> {
         let by_id: HashMap<_, _> = drops.iter().map(|d| (d.id.as_str(), d)).collect();
-        let mut available = HashMap::new();
-        // Reuse the resolved graph. An expired unwatched prerequisite, or one
-        // starting after its dependent ends, must not boost an unrelated reward.
-        // This checks timing reachability, not whether enough watch time remains.
-        for id in &self.prerequisite_order {
-            let drop = by_id[id.as_str()];
-            let starts = if drop.claimed || drop.confirmed_minutes >= drop.required_minutes {
-                Some(now)
-            } else {
-                drop.prerequisites
-                    .iter()
-                    .try_fold(now.max(drop.starts_at), |start, id| {
-                        available.get(id.as_str()).map(|at| start.max(*at))
-                    })
-                    .filter(|start| *start < drop.ends_at)
-            };
-            if let Some(start) = starts {
-                available.insert(drop.id.as_str(), start);
-            }
-        }
         let mut priorities = HashMap::new();
         for drop in drops {
             if self.mineable.contains(&drop.id)
                 && drop.confirmed_minutes < drop.required_minutes
                 && let Some((rank, end)) = target_priority(drop)
-                && available
-                    .get(drop.id.as_str())
-                    .is_some_and(|start| *start < end)
+                && self.reachable(drop)
             {
                 priorities.insert(
                     drop.id.clone(),
@@ -276,8 +282,8 @@ impl DropPolicy {
                 );
             }
         }
-        // Work backwards from each reward. The earliest latest start wins at a
-        // shared prerequisite, so parallel paths overlap and each cost is paid once.
+        // Work backwards from each reward. Shared prerequisites inherit the
+        // tightest constraint, so parallel paths overlap and each cost is paid once.
         for id in self.prerequisite_order.iter().rev() {
             if let Some(priority) = priorities.get(id) {
                 let end = priority.deadline;
@@ -328,8 +334,7 @@ impl DropPolicy {
     pub fn remaining_minutes(&self) -> u32 {
         self.mineable
             .iter()
-            .filter_map(|id| self.remaining.get(id))
-            .copied()
+            .filter_map(|id| self.paths.get(id).map(|path| path.remaining))
             .max()
             .unwrap_or(0)
     }
