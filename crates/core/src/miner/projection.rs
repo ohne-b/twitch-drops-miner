@@ -4,6 +4,7 @@ use chrono::DateTime;
 
 use super::*;
 use crate::dto::{MiningState, MiningStatus, Progress};
+use crate::twitch::channels::MAX_CHANNELS;
 
 impl Mining {
     pub(super) fn active_drop(
@@ -51,7 +52,9 @@ impl Mining {
             return;
         }
         let now = Utc::now();
-        let key = if !self.has_mining_selection(settings, now) {
+        let key = if !self.streamers.is_empty() && self.manual.is_none() {
+            "status.watchtime_waiting"
+        } else if !self.has_mining_selection(settings, now) {
             "status.no_selection"
         } else if !self
             .campaigns
@@ -97,26 +100,34 @@ impl Mining {
             .iter()
             .filter(|c| !settings.watchtime() && c.can_mine(settings, now))
             .collect();
-        let channels: Vec<_> = self
+        let watching = self.watching.filter(|_| !settings.mining_paused);
+        let mut seen = HashSet::new();
+        let mut channels: Vec<_> = self
             .channels
             .iter()
             .filter(|channel| {
-                if settings.watchtime() {
-                    // Unknown live status is distinct from an explicit offline answer.
-                    return channel.online()
-                        || !self.refresh_channels.contains_key(&channel.identity.id);
-                }
                 self.manual
                     .is_some_and(|manual| manual.channel == channel.identity.id)
                     || mineable.iter().any(|c| c.matches_channel(channel))
             })
-            .map(|c| {
-                c.view(
-                    self.watching.filter(|_| !settings.mining_paused),
-                    &self.campaigns,
-                )
-            })
+            .map(|c| c.view(watching, &self.campaigns))
+            .chain(
+                self.streamers
+                    .iter()
+                    // An unresolved lookup is distinct from an explicit offline answer.
+                    .filter(|c| c.online() || !self.refresh_streamers.contains_key(&c.identity.id))
+                    .map(|c| {
+                        let mut view = c.view(watching, &self.campaigns);
+                        view.watchtime_only = true;
+                        view
+                    }),
+            )
+            .filter(|c| seen.insert(c.id))
             .collect();
+        if channels.len() > MAX_CHANNELS {
+            channels.sort_by_key(|c| !c.watching);
+            channels.truncate(MAX_CHANNELS);
+        }
         let (wanted, active, progress) = if settings.watchtime() {
             (vec![], None, None)
         } else {
@@ -139,7 +150,8 @@ impl Mining {
                 active.map(|(_, drop)| drop),
                 !wanted.is_empty(),
             ),
-            channel_id: self.watching.filter(|_| !settings.mining_paused),
+            channel_id: watching,
+            watchtime: watching.is_some() && self.watch_source == Source::Streamers,
             campaign_id: active.map(|(campaign, _)| campaign.id.clone()),
             drop_id: active.map(|(_, drop)| drop.id.clone()),
             priority: active
@@ -165,11 +177,10 @@ impl Mining {
                 && self.seen.mode_revision == saved.mode_revision
                 && settings.mode_revision == saved.mode_revision
                 && saved.mining_mode == settings.mining_mode
-                && (!settings.watchtime()
-                    || (saved.streamers_to_watch == settings.streamers_to_watch
-                        && self.matches_streamers(saved)))
+                && saved.saved_streamers() == settings.saved_streamers()
+                && self.matches_streamers(saved)
             {
-                if settings.watchtime() {
+                if settings.watchtime() || mining.watchtime {
                     state.status = match mining.state {
                         MiningState::NoSelection => message("status.watchtime_empty", &[]),
                         MiningState::WaitingChannel => message("status.watchtime_waiting", &[]),
@@ -250,16 +261,8 @@ impl Mining {
     ) -> MiningState {
         if settings.mining_paused {
             MiningState::Paused
-        } else if settings.watchtime() || self.watch_source == Source::Streamers {
-            if self.watching.is_some() {
-                MiningState::Watching
-            } else if settings.streamers_to_watch.is_empty() {
-                MiningState::NoSelection
-            } else if self.refresh_channels.is_empty() {
-                MiningState::WaitingChannel
-            } else {
-                MiningState::Discovering
-            }
+        } else if self.watch_source == Source::Streamers {
+            MiningState::Watching
         } else if self.manual.is_some() {
             if self.watching.is_some() {
                 MiningState::ManualWatching
@@ -274,6 +277,14 @@ impl Mining {
             } else {
                 MiningState::Watching
             }
+        } else if !self.streamers.is_empty() && self.watching.is_none() {
+            if self.refresh_streamers.is_empty() {
+                MiningState::WaitingChannel
+            } else {
+                MiningState::Discovering
+            }
+        } else if settings.watchtime() {
+            MiningState::NoSelection
         } else if self
             .campaigns
             .iter()

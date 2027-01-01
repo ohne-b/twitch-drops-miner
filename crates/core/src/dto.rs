@@ -120,6 +120,8 @@ pub struct ChannelView {
     pub drops_enabled: bool,
     pub acl_based: bool,
     pub watching: bool,
+    #[serde(default)]
+    pub watchtime_only: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -406,6 +408,8 @@ pub enum MiningState {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct MiningStatus {
+    #[serde(default)]
+    pub watchtime: bool,
     pub state: MiningState,
     pub channel_id: Option<u64>,
     pub campaign_id: Option<String>,

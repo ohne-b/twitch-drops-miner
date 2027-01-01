@@ -389,6 +389,7 @@ impl Channel {
             drops_enabled: self.drops_enabled,
             acl_based: self.acl_based,
             watching: watching == Some(self.identity.id),
+            watchtime_only: false,
         }
     }
 }

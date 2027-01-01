@@ -344,7 +344,7 @@ impl Application {
         let mut state = self.snapshot.write().await;
         let previous = &state.settings.values;
         let switching = previous.mining_mode != next.mining_mode;
-        let edited = next.watchtime() && previous.streamers_to_watch != next.streamers_to_watch;
+        let edited = previous.saved_streamers() != next.saved_streamers();
         if switching || edited {
             // Publish the saved mode without showing a watch from the old selection
             // while the worker is still processing the settings command.
@@ -355,9 +355,11 @@ impl Application {
                 state.wanted_items.clear();
             } else {
                 state.channels.retain(|c| {
-                    next.streamers_to_watch
-                        .iter()
-                        .any(|s| s.id == c.id && s.login == c.login)
+                    !c.watchtime_only
+                        || next
+                            .saved_streamers()
+                            .iter()
+                            .any(|s| s.id == c.id && s.login == c.login)
                 });
             }
             if switching

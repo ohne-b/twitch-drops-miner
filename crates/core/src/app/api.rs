@@ -191,7 +191,7 @@ impl Application {
             .await
             .channels
             .iter()
-            .any(|c| c.id == channel_id)
+            .any(|c| c.id == channel_id && !c.watchtime_only)
         {
             return Err(AppError::ChannelNotFound);
         }
