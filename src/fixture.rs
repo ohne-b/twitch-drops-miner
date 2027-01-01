@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::{sync::mpsc, task::JoinHandle};
 
 use crate::{
+    config::MiningMode,
     domain::{Channel, Game},
     dto::{HistoryEntry, Login, ManualMode, MiningState, MiningStatus, OAuthCode, Snapshot},
     twitch::channels::select_channel,
@@ -283,7 +284,16 @@ fn watchtime(state: &mut Snapshot) {
     } else {
         select_channel(&channels, &[], settings, chrono::Utc::now(), None, None)
     };
-    state.channels = channels.iter().map(|c| c.view(watching, &[])).collect();
+    state.channels = channels
+        .iter()
+        .map(|c| {
+            let mut view = c.view(watching, &[]);
+            view.watchtime_only = true;
+            view
+        })
+        .collect();
+    state.current_drop = None;
+    state.wanted_items.clear();
     state.mining = MiningStatus {
         state: if settings.mining_paused {
             MiningState::Paused
@@ -295,6 +305,7 @@ fn watchtime(state: &mut Snapshot) {
             MiningState::WaitingChannel
         },
         channel_id: watching,
+        watchtime: watching.is_some(),
         ..Default::default()
     };
 }
@@ -431,12 +442,22 @@ async fn commands(
             }
             Command::SettingsChanged => {
                 let mut state = app.snapshot.write().await;
-                if state.settings.values.watchtime() {
+                let settings = &state.settings.values;
+                let fallback = settings.mining_mode == MiningMode::Hybrid
+                    && !state.manual_mode.active
+                    && settings.games_to_watch.is_empty()
+                    && settings.reward_target.is_none()
+                    && !settings.auto_mine_badges
+                    && !settings.auto_mine_emotes;
+                if settings.watchtime() || fallback {
                     manual_until = None;
                     in_watchtime = true;
                     watchtime(&mut state);
                 } else {
-                    if in_watchtime {
+                    if in_watchtime
+                        || state.mining.state == MiningState::Discovering
+                            && state.channels.is_empty()
+                    {
                         in_watchtime = false;
                         let drops = snapshot();
                         state.channels = drops.channels;

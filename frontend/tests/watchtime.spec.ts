@@ -12,6 +12,62 @@ test.beforeEach(async ({ request }) => {
 });
 
 for (const width of [1440, 320]) {
+  test(`Hybrid keeps Drops controls while falling back to ranked streamers at ${width}px`, async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const save = async (data: object) =>
+      expect((await request.post('/api/settings', { headers, data })).ok()).toBe(true);
+    await save({ streamers_to_watch: [northwind, harbor] });
+    await page.goto('/');
+    const mode = page.getByRole('group', { name: 'Mining mode' });
+    const hybrid = mode.getByRole('button', { name: 'Hybrid' });
+    await hybrid.click();
+    await expect(hybrid).toHaveAttribute('aria-pressed', 'true');
+    await expect(page).toHaveTitle('70% Rust - Drops Miner');
+    const lists = page.getByRole('group', { name: 'Channel lists' });
+    const streamers = lists.getByRole('button', { name: 'Streamers' });
+    const channels = lists.getByRole('button', { name: 'Channels' });
+    await expect(channels).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('button', { name: 'Hybrid help' }).click();
+    await expect(page.getByRole('note', { name: 'Hybrid help' })).toContainText('Drops first');
+    await page.keyboard.press('Escape');
+    await save({ games_to_watch: [] });
+    const watching = page.getByRole('region', { name: 'Now watching' });
+    await expect(watching.getByRole('link')).toHaveText('Northwind');
+    await expect(watching.getByText('Watchtime')).toBeVisible();
+    await expect(watching.getByRole('progressbar')).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Up next' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Mine channel' })).toBeEnabled();
+    await expect(page.locator('#channels-list .row')).toHaveCount(0);
+    await streamers.press('Enter');
+    await expect(streamers).toBeFocused();
+    await expect(streamers).toHaveAttribute('aria-pressed', 'true');
+    const list = page.getByRole('list', { name: 'Streamer priorities' });
+    await expect(list.getByRole('listitem')).toContainText(['Northwind', 'Harbor']);
+    await page.getByRole('button', { name: 'Add streamer' }).click();
+    const picker = page.getByRole('dialog', { name: 'Add streamer' });
+    await expect(picker.getByRole('combobox')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await list.getByRole('button', { name: 'Reorder Harbor' }).press('ArrowUp');
+    await expect(watching.getByRole('link')).toHaveText('Harbor');
+    await expect(page).toHaveTitle('Watching Harbor - Drops Miner');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      width,
+    );
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await save({ games_to_watch: fixture.settings.games_to_watch });
+    await expect(page).toHaveTitle('70% Rust - Drops Miner');
+    await expect(streamers).toHaveAttribute('aria-pressed', 'true');
+    await channels.click();
+    await expect(page.getByRole('button', { name: 'Watch harbor', exact: true })).toBeVisible();
+    expect(await (await request.get('/api/settings')).json()).toMatchObject({
+      mining_mode: 'hybrid',
+      streamers_to_watch: [harbor, northwind],
+    });
+  });
+
   test(`Watchtime saves ranked live and offline streamers and preserves Drops at ${width}px`, async ({
     page,
     request,
@@ -47,7 +103,7 @@ for (const width of [1440, 320]) {
     await expect(drops).toHaveAttribute('aria-pressed', 'true');
     if (width === 320) {
       expect((await mode.boundingBox())!.height).toBeLessThanOrEqual(36);
-      for (const button of [drops, watchtime]) {
+      for (const button of [mode.getByRole('button', { name: 'Hybrid' }), drops, watchtime]) {
         expect(
           await button.evaluate((element) => {
             const box = element.getBoundingClientRect();
