@@ -11,6 +11,9 @@ impl Mining {
         settings: &Settings,
         now: chrono::DateTime<Utc>,
     ) -> Option<(&Campaign, &Drop)> {
+        if settings.watchtime() {
+            return None;
+        }
         self.channels
             .iter()
             .find(|c| Some(c.identity.id) == self.watching)
@@ -84,12 +87,17 @@ impl Mining {
         let mineable: Vec<_> = self
             .campaigns
             .iter()
-            .filter(|c| c.can_mine(settings, now))
+            .filter(|c| !settings.watchtime() && c.can_mine(settings, now))
             .collect();
         let channels: Vec<_> = self
             .channels
             .iter()
             .filter(|channel| {
+                if settings.watchtime() {
+                    // Unknown live status is distinct from an explicit offline answer.
+                    return channel.online()
+                        || !self.refresh_channels.contains_key(&channel.identity.id);
+                }
                 self.manual
                     .is_some_and(|manual| manual.channel == channel.identity.id)
                     || mineable.iter().any(|c| c.matches_channel(channel))
@@ -101,13 +109,21 @@ impl Mining {
                 )
             })
             .collect();
-        let wanted = wanted_items(&self.campaigns, settings, now);
-        let paused_progress = if settings.mining_paused {
-            self.app.snapshot.read().await.current_drop.clone()
+        let (wanted, active, progress) = if settings.watchtime() {
+            (vec![], None, None)
         } else {
-            None
+            let paused_progress = if settings.mining_paused {
+                self.app.snapshot.read().await.current_drop.clone()
+            } else {
+                None
+            };
+            let (active, progress) = self.project_progress(settings, now, paused_progress);
+            (
+                wanted_items(&self.campaigns, settings, now),
+                active,
+                progress,
+            )
         };
-        let (active, progress) = self.project_progress(settings, now, paused_progress);
         let mining = MiningStatus {
             state: self.mining_state(
                 settings,
@@ -134,14 +150,36 @@ impl Mining {
         {
             let mut state = self.app.snapshot.write().await;
             state.campaigns = campaigns;
-            state.channels = channels;
-            state.current_drop = progress;
-            state.wanted_items = wanted;
-            state.manual_mode = manual;
+            // Archive work can overlap a mode change. Keep the new selection's
+            // placeholder until its own publication, but finish inventory normally.
+            let saved = &state.settings.values;
+            if self.mode == settings.mining_mode
+                && saved.mining_mode == settings.mining_mode
+                && (!settings.watchtime()
+                    || saved.streamers_to_watch == settings.streamers_to_watch)
+            {
+                if settings.watchtime() {
+                    state.status = match mining.state {
+                        MiningState::NoSelection => message("status.watchtime_empty", &[]),
+                        MiningState::WaitingChannel => message("status.watchtime_waiting", &[]),
+                        MiningState::Discovering => message("gui.status.gathering", &[]),
+                        MiningState::Paused => message("status.paused", &[]),
+                        _ => channels
+                            .iter()
+                            .find(|c| c.watching)
+                            .map(|c| message("status.watching", &[("channel", &c.name)]))
+                            .unwrap_or_default(),
+                    };
+                }
+                state.channels = channels;
+                state.current_drop = progress;
+                state.wanted_items = wanted;
+                state.manual_mode = manual;
+                state.mining = mining;
+            }
             state.inventory_status = self.status.clone();
             state.settings.games_available = games;
             state.settings.refresh_game_keys();
-            state.mining = mining;
             if let Some(sequence) = refresh_sequence {
                 state.inventory_refresh.finish(sequence, None);
             }
@@ -201,6 +239,16 @@ impl Mining {
     ) -> MiningState {
         if settings.mining_paused {
             MiningState::Paused
+        } else if settings.watchtime() {
+            if self.watching.is_some() {
+                MiningState::Watching
+            } else if settings.streamers_to_watch.is_empty() {
+                MiningState::NoSelection
+            } else if self.refresh_channels.is_empty() {
+                MiningState::WaitingChannel
+            } else {
+                MiningState::Discovering
+            }
         } else if self.manual.is_some() {
             if self.watching.is_some() {
                 MiningState::ManualWatching
