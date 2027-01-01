@@ -272,8 +272,10 @@ impl Mining {
                 if result == Ok(true) {
                     self.watch_failures = 0;
                     self.next_watch = at + WATCH_INTERVAL;
-                    self.poll_at = Some(at + PROGRESS_DELAY);
-                    self.check_watch_progress(id, &settings);
+                    if !settings.watchtime() {
+                        self.poll_at = Some(at + PROGRESS_DELAY);
+                        self.check_watch_progress(id, &settings);
+                    }
                     Ok(())
                 } else {
                     let error = result.err().unwrap_or(TwitchError::Network);

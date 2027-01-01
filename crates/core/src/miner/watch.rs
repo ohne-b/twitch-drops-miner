@@ -50,17 +50,23 @@ impl Mining {
         if settings.mining_paused || self.claim_wait.is_some() {
             return None;
         }
-        self.channels.iter().find(|c| {
-            Some(c.identity.id) == self.watching
-                && c.online()
-                && (self.manual.is_some_and(|manual| {
-                    manual.channel == c.identity.id
-                        && manual.expires_at.is_none_or(|at| Instant::now() < at)
-                }) || self
-                    .campaigns
-                    .iter()
-                    .any(|campaign| campaign.can_watch(c, settings, Utc::now())))
-        })
+        let channel = self
+            .channels
+            .iter()
+            .find(|c| Some(c.identity.id) == self.watching && c.online())?;
+        let eligible = if settings.watchtime() {
+            settings.streamers_to_watch.iter().any(|saved| {
+                saved.id == channel.identity.id && saved.login == channel.identity.login
+            })
+        } else if let Some(manual) = self.manual {
+            manual.channel == channel.identity.id
+                && manual.expires_at.is_none_or(|at| Instant::now() < at)
+        } else {
+            self.campaigns
+                .iter()
+                .any(|campaign| campaign.can_watch(channel, settings, Utc::now()))
+        };
+        eligible.then_some(channel)
     }
 
     pub(super) fn schedule_playback(&mut self, settings: &Settings) {
@@ -266,6 +272,9 @@ impl Mining {
         settings: &Settings,
     ) -> Option<(&Campaign, &Drop)> {
         let now = Utc::now();
+        if settings.watchtime() {
+            return None;
+        }
         let channel = self.channels.iter().find(|c| c.identity.id == channel)?;
         self.campaigns
             .iter()
@@ -335,6 +344,11 @@ impl Mining {
             self.manual = None;
             self.publish = true;
         }
+        if settings.watchtime() {
+            // Claims are still durable, but a Drops successor never gates Watchtime.
+            self.claim_wait = None;
+            self.poll_at = None;
+        }
         let checked_at = Instant::now();
         self.avoided.retain(|_, until| checked_at < *until);
         let next = select_channel_avoiding(
@@ -393,6 +407,7 @@ impl Mining {
     ) -> bool {
         let id = channel.identity.id;
         if self.watching != Some(id)
+            || requested_at < self.watch_started
             || self
                 .beacon_events
                 .get(&id)
@@ -439,7 +454,8 @@ impl Mining {
         settings: &Settings,
         now: Instant,
     ) {
-        if settings.mining_paused
+        if settings.watchtime()
+            || settings.mining_paused
             || self.watching != Some(channel)
             || requested_at < self.watch_started
             || requested_at < self.last_inventory
