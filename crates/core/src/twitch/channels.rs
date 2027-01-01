@@ -20,6 +20,7 @@ use crate::{
 
 pub const MAX_CHANNELS: usize = 199;
 const DIRECTORY_CHANNELS: usize = 100;
+pub(crate) const STREAMER_BATCH: usize = 20;
 static BEACON: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)"beacon_?url"\s*:\s*"([^"\s]+)""#).unwrap());
 static SETTINGS: LazyLock<Regex> = LazyLock::new(|| {
@@ -96,25 +97,29 @@ impl TwitchClient {
 
     /// The saved ID is authoritative even when a login changes hands. Watchtime
     /// only needs the broadcast, so skip the per-channel Drops metadata request.
-    pub(crate) async fn update_streamers(
+    pub(crate) async fn streamer_updates(
         &self,
-        channels: &mut [Channel],
-    ) -> Result<(), TwitchError> {
-        for batch in channels.chunks_mut(20) {
-            let queries = batch
-                .iter()
-                .map(|channel| {
-                    Operation::StreamInfo.request(json!({"channel":channel.identity.login}))
-                })
-                .collect();
-            for (channel, response) in batch.iter_mut().zip(self.batch(queries).await?) {
-                let fresh = stream_info(channel.identity.login.clone(), &response)?;
-                *channel = fresh
-                    .filter(|fresh| fresh.identity.id == channel.identity.id)
-                    .unwrap_or_else(|| Channel::offline(channel.identity.clone(), false));
-            }
-        }
-        Ok(())
+        channels: &[Channel],
+    ) -> Result<Vec<Channel>, TwitchError> {
+        let queries = channels
+            .iter()
+            .map(|channel| Operation::StreamInfo.request(json!({"channel":channel.identity.login})))
+            .collect();
+        let responses = self.batch(queries).await?;
+        // A resolver failure is neither offline evidence nor a reason to discard
+        // live neighbors. The worker backs off only the missing identities.
+        Ok(channels
+            .iter()
+            .zip(responses)
+            .filter_map(|(channel, response)| {
+                let fresh = stream_info(channel.identity.login.clone(), &response).ok()?;
+                Some(
+                    fresh
+                        .filter(|fresh| fresh.identity.id == channel.identity.id)
+                        .unwrap_or_else(|| Channel::offline(channel.identity.clone(), false)),
+                )
+            })
+            .collect())
     }
 
     pub async fn update_manual_channel(&self, channel: &mut Channel) -> Result<(), TwitchError> {
@@ -641,7 +646,7 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn watchtime_checks_only_stream_info_in_bounded_batches_and_pins_user_ids() {
+    async fn watchtime_checks_only_stream_info_and_pins_user_ids() {
         let server = MockServer::start().await;
         gql_mock(&server, |query| {
             assert_eq!(
@@ -659,14 +664,14 @@ mod tests {
         })
         .await;
         let client = TwitchClient::new(Arc::new(http(&server)), &session());
-        let mut channels: Vec<_> = (1..=21)
+        let channels: Vec<_> = (1..=STREAMER_BATCH as u64)
             .map(|id| {
                 let mut c = channel(id);
                 c.identity.login = format!("user{id}");
                 c
             })
             .collect();
-        client.update_streamers(&mut channels).await.unwrap();
+        let channels = client.streamer_updates(&channels).await.unwrap();
         assert_eq!(channels[1].identity.id, 2);
         assert!(channels[..3].iter().all(|c| !c.online()));
         assert!(
@@ -675,8 +680,11 @@ mod tests {
                 .all(|c| c.online() && !c.drops_enabled && c.game.is_none())
         );
         let requests = server.received_requests().await.unwrap();
-        assert_eq!(requests.len(), 2);
-        assert_eq!(requests[0].body_json::<Vec<Value>>().unwrap().len(), 20);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].body_json::<Vec<Value>>().unwrap().len(),
+            STREAMER_BATCH
+        );
     }
 
     #[test]

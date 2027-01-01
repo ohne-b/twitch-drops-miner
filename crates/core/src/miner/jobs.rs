@@ -53,6 +53,11 @@ pub(super) enum Job {
         attempted_at: chrono::DateTime<Utc>,
         result: Result<ClaimOutcome, TwitchError>,
     },
+    Streamers {
+        ids: Vec<u64>,
+        result: Result<Vec<Channel>, TwitchError>,
+        requested_at: Instant,
+    },
     Update {
         result: Result<Vec<Channel>, TwitchError>,
         requested_at: Instant,
@@ -77,7 +82,7 @@ impl Job {
             Self::Playback { .. } => ("playback", Category::Mining),
             Self::Poll { .. } => ("progress", Category::Mining),
             Self::Claim { .. } => ("claim", Category::Claims),
-            Self::Update { .. } => ("streams", Category::Mining),
+            Self::Update { .. } | Self::Streamers { .. } => ("streams", Category::Mining),
             Self::Notification(_) => ("notification", Category::Account),
         };
         let mut event = ActivityEvent::new(
@@ -163,7 +168,10 @@ impl Mining {
         let mut activity = job.activity();
         let shared_retry = !matches!(
             job,
-            Job::Inventory { .. } | Job::Playback { .. } | Job::Notification(_)
+            Job::Inventory { .. }
+                | Job::Playback { .. }
+                | Job::Notification(_)
+                | Job::Streamers { .. }
         );
 
         // Ignored or inconclusive results return early. Only a successful operation
@@ -225,6 +233,27 @@ impl Mining {
             } => {
                 self.channels_dirty = true;
                 Err(error)
+            }
+            Job::Streamers {
+                ids,
+                result,
+                requested_at,
+            } => {
+                let outcome = result.and_then(|channels| {
+                    let complete = channels.len() == ids.len();
+                    self.update_channels(channels, requested_at);
+                    complete.then_some(()).ok_or(TwitchError::InvalidResponse)
+                });
+                // Do not block unrelated watches, claims, or later batches while
+                // retrying a failed stream lookup. Preserve newer PubSub events.
+                for id in ids {
+                    if let Some(due) = self.refresh_channels.get_mut(&id)
+                        && *due <= requested_at
+                    {
+                        *due = now + Duration::from_secs(10);
+                    }
+                }
+                outcome
             }
             Job::Update {
                 result,

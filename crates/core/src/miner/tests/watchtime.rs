@@ -172,3 +172,88 @@ async fn watchtime_reuses_beacons_without_polling_or_estimating_drops_and_respec
     assert!(miner.app.snapshot.read().await.current_drop.is_none());
     pool.close().await;
 }
+
+#[tokio::test]
+async fn incomplete_streamer_batches_retry_only_missing_rows_without_stalling_the_worker() {
+    let server = MockServer::start().await;
+    gql_mock(&server, |query| {
+        let login = query["variables"]["channel"].as_str().unwrap();
+        if login == "user1" {
+            return json!({"data":{"user":null},"errors":[{"message":"server error","path":["user"]}]});
+        }
+        json!({"data":{"user":{"id":&login[4..],"stream":{"id":"live"}}}})
+    }).await;
+    let (_dir, mut miner, intent, mut pool) = miner(&server).await;
+    let mut settings = priorities();
+    settings.streamers_to_watch = (1..=21)
+        .map(|id| ChannelIdentity {
+            id,
+            login: format!("user{id}"),
+            name: format!("User{id}"),
+        })
+        .collect();
+    save(&mut miner, &intent, &pool, &settings).await;
+    miner.schedule(&settings).await;
+    finish_job(&mut miner, &pool).await;
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(2));
+    assert_eq!(miner.refresh_channels.len(), 2);
+    assert!(miner.refresh_channels[&1] > Instant::now());
+    assert!(miner.next_retry <= Instant::now());
+    miner.next_watch = Instant::now() + WATCH_INTERVAL;
+    miner.schedule(&settings).await;
+    finish_job(&mut miner, &pool).await;
+    miner.publish(&settings).await.unwrap();
+    let state = miner.app.snapshot.read().await;
+    assert_eq!(state.channels.len(), 20);
+    assert!(state.channels.iter().all(|c| c.online && c.id != 1));
+    drop(state);
+    assert_eq!(miner.refresh_channels.len(), 1);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn switching_modes_discards_late_directory_manual_and_streamer_results() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, intent, mut pool) = miner(&server).await;
+    let drops = select(&mut miner).await;
+    let old = miner.channels[0].clone();
+    let directory = vec![old.clone()];
+    let requested_at = Instant::now();
+    miner.spawn(JobKind::Channels, async move {
+        Job::Channels {
+            result: Ok(directory),
+            requested_at,
+        }
+    });
+    miner.manual = Some(ManualSelection::new(10, Some(Duration::from_secs(60))));
+    intent.send_modify(|intent| intent.select(WatchTarget::Login("streamer".into(), None)));
+    miner.apply_intent(&pool).await;
+    let revision = miner.seen.manual_revision;
+    assert!(miner.manual_pending.is_some());
+    let saved = priorities();
+    save(&mut miner, &intent, &pool, &saved).await;
+    finish_job(&mut miner, &pool).await;
+    miner
+        .complete_lookup(revision, requested_at, Ok(Some(old.clone())), &pool)
+        .unwrap();
+    assert!(miner.manual.is_none() && miner.manual_pending.is_none() && miner.lookup.is_none());
+    assert_eq!(miner.channels.len(), 2);
+    assert!(miner.channels.iter().all(|c| !c.online()));
+    miner.spawn(JobKind::Update, async move {
+        Job::Streamers {
+            ids: vec![10],
+            requested_at,
+            result: Ok(vec![old]),
+        }
+    });
+    let mut back = saved;
+    back.mining_mode = MiningMode::Drops;
+    save(&mut miner, &intent, &pool, &back).await;
+    finish_job(&mut miner, &pool).await;
+    assert_eq!(back.games_to_watch, drops.games_to_watch);
+    assert!(miner.channels.is_empty() && miner.channels_dirty);
+    assert!(miner.manual.is_none() && miner.watching.is_none());
+    assert!(miner.app.snapshot.read().await.current_drop.is_none());
+    pool.close().await;
+}

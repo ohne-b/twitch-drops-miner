@@ -19,7 +19,7 @@ impl Mining {
                 return;
             }
         }
-        if self.schedule_channel_update(now) {
+        if self.schedule_channel_update(now) && !settings.watchtime() {
             return;
         }
         self.schedule_discovery(settings, now).await;
@@ -136,6 +136,7 @@ impl Mining {
             .manual
             .map(|manual| manual.channel)
             .filter(|id| self.refresh_channels.get(id).is_some_and(|at| now >= *at));
+        let watchtime = self.mode == MiningMode::Watchtime;
         let updates: Vec<_> = self
             .channels
             .iter()
@@ -146,22 +147,32 @@ impl Mining {
                         .get(&c.identity.id)
                         .is_some_and(|at| now >= *at)
             })
+            .take(if watchtime {
+                crate::twitch::channels::STREAMER_BATCH
+            } else {
+                usize::MAX
+            })
             .cloned()
             .collect();
         if !updates.is_empty() {
             let client = self.client.clone();
-            let watchtime = self.mode == MiningMode::Watchtime;
             self.spawn(JobKind::Update, async move {
                 let mut updates = updates;
-                let requested_at = Instant::now();
-                let result = if watchtime {
-                    tokio::time::timeout(
+                if watchtime {
+                    let result = tokio::time::timeout(
                         Duration::from_secs(30),
-                        client.update_streamers(&mut updates),
+                        client.streamer_updates(&updates),
                     )
                     .await
-                    .unwrap_or(Err(TwitchError::Network))
-                } else if manual_update.is_some() {
+                    .unwrap_or(Err(TwitchError::Network));
+                    return Job::Streamers {
+                        ids: updates.iter().map(|c| c.identity.id).collect(),
+                        requested_at: now,
+                        result,
+                    };
+                }
+                let requested_at = Instant::now();
+                let result = if manual_update.is_some() {
                     client.update_manual_channel(&mut updates[0]).await
                 } else {
                     client.update_channels(&mut updates).await
