@@ -32,7 +32,7 @@ use crate::{
     store::{ClaimJournal, PendingClaim},
     twitch::{
         Endpoints, TwitchClient, TwitchError, TwitchHttp,
-        channels::select_channel_avoiding,
+        channels::{ChannelSources, Source},
         inventory::Inventory,
         oauth::{DeviceLogin, Session},
         playback::{POLL_INTERVAL, Playback},
@@ -137,6 +137,8 @@ struct Mining {
     channel_reads: CancellationToken,
     status: InventoryStatus,
     watching: Option<u64>,
+    watch_source: Source,
+    poll_cancel: CancellationToken,
     paused: bool,
     watch_started: Instant,
     manual: Option<ManualSelection>,
@@ -254,6 +256,8 @@ impl Mining {
             channel_reads: CancellationToken::new(),
             status: InventoryStatus::default(),
             watching: None,
+            watch_source: Source::Drops,
+            poll_cancel: CancellationToken::new(),
             paused: false,
             watch_started: now,
             manual: None,
@@ -361,6 +365,7 @@ impl Mining {
             self.channels.clear();
             self.channels_loaded = false;
             self.watching = None;
+            self.watch_source = Source::Drops;
             self.watch_started = Instant::now();
             self.watch_progress = None;
             self.last_progress = None;

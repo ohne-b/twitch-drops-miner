@@ -11,7 +11,7 @@ impl Mining {
         settings: &Settings,
         now: chrono::DateTime<Utc>,
     ) -> Option<(&Campaign, &Drop)> {
-        if settings.watchtime() {
+        if settings.watchtime() || self.watch_source == Source::Streamers {
             return None;
         }
         self.channels
@@ -250,7 +250,7 @@ impl Mining {
     ) -> MiningState {
         if settings.mining_paused {
             MiningState::Paused
-        } else if settings.watchtime() {
+        } else if settings.watchtime() || self.watch_source == Source::Streamers {
             if self.watching.is_some() {
                 MiningState::Watching
             } else if settings.streamers_to_watch.is_empty() {

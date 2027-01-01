@@ -17,6 +17,8 @@ impl Mining {
         let switched =
             self.mode != settings.mining_mode || self.seen.mode_revision != settings.mode_revision;
         if switched {
+            self.poll_cancel.cancel();
+            self.poll_cancel = CancellationToken::new();
             self.mode = settings.mining_mode;
             self.seen.mode_revision = settings.mode_revision;
             self.channels.clear();

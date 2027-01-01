@@ -110,11 +110,13 @@ impl Mining {
         future: impl Future<Output = Job> + Send + 'static,
     ) {
         let epoch = self.epoch;
-        let channel_reads = matches!(
-            kind,
-            JobKind::Manual | JobKind::Channels | JobKind::Update | JobKind::Poll
-        )
-        .then(|| self.channel_reads.clone());
+        let channel_reads = match kind {
+            JobKind::Manual | JobKind::Channels | JobKind::Update => {
+                Some(self.channel_reads.clone())
+            }
+            JobKind::Poll => Some(self.poll_cancel.clone()),
+            _ => None,
+        };
         self.busy.insert(kind);
         let abort = self.jobs.spawn(async move {
             let job = match &channel_reads {
@@ -316,7 +318,7 @@ impl Mining {
                 if result == Ok(true) {
                     self.watch_failures = 0;
                     self.next_watch = at + WATCH_INTERVAL;
-                    if !settings.watchtime() {
+                    if self.watch_source == Source::Drops && !settings.watchtime() {
                         self.poll_at = Some(at + PROGRESS_DELAY);
                         self.check_watch_progress(id, &settings);
                     }

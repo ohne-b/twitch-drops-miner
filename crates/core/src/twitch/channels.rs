@@ -583,38 +583,69 @@ pub fn select_channel(
     current: Option<u64>,
     manual: Option<u64>,
 ) -> Option<u64> {
-    select_channel_avoiding(channels, campaigns, settings, now, current, manual, |_| {
-        false
-    })
+    ChannelSources {
+        drops: channels,
+        streamers: channels,
+    }
+    .select(campaigns, settings, now, current, manual, |_| false)
+    .map(|(id, _)| id)
 }
 
-pub(crate) fn select_channel_avoiding(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    Drops,
+    Streamers,
+}
+
+pub(crate) struct ChannelSources<'a> {
+    pub drops: &'a [Channel],
+    pub streamers: &'a [Channel],
+}
+
+impl ChannelSources<'_> {
+    pub fn select(
+        &self,
+        campaigns: &[Campaign],
+        settings: &Settings,
+        now: DateTime<Utc>,
+        current: Option<u64>,
+        manual: Option<u64>,
+        avoided: impl Fn(u64) -> bool,
+    ) -> Option<(u64, Source)> {
+        if !settings.watchtime() {
+            if let Some(id) = manual {
+                // An offline manual selection waits for that broadcaster.
+                return self
+                    .drops
+                    .iter()
+                    .any(|c| c.identity.id == id && c.online())
+                    .then_some((id, Source::Drops));
+            }
+            if let Some(id) = select_drop(self.drops, campaigns, settings, now, current, &avoided) {
+                return Some((id, Source::Drops));
+            }
+        }
+        settings
+            .saved_streamers()
+            .iter()
+            .filter(|saved| {
+                self.streamers.iter().any(|c| {
+                    c.online() && c.identity.id == saved.id && c.identity.login == saved.login
+                })
+            })
+            .min_by_key(|saved| avoided(saved.id))
+            .map(|saved| (saved.id, Source::Streamers))
+    }
+}
+
+fn select_drop(
     channels: &[Channel],
     campaigns: &[Campaign],
     settings: &Settings,
     now: DateTime<Utc>,
     current: Option<u64>,
-    manual: Option<u64>,
     avoided: impl Fn(u64) -> bool,
 ) -> Option<u64> {
-    if settings.watchtime() {
-        return settings
-            .streamers_to_watch
-            .iter()
-            .filter(|saved| {
-                channels
-                    .iter()
-                    .any(|c| c.online() && c.identity.id == saved.id)
-            })
-            .min_by_key(|saved| avoided(saved.id))
-            .map(|saved| saved.id);
-    }
-    if let Some(id) = manual {
-        return channels
-            .iter()
-            .find(|c| c.identity.id == id && c.online())
-            .map(|c| c.identity.id);
-    }
     let campaigns: Vec<_> = campaigns
         .iter()
         .filter(|c| c.can_mine(settings, now))
@@ -722,6 +753,38 @@ mod tests {
             }
             assert_eq!(server.received_requests().await.unwrap().len(), 1);
         }
+    }
+
+    #[test]
+    fn hybrid_prefers_drops_and_respects_manual_waits_and_saved_identity() {
+        let now = Utc::now();
+        let mut channels = vec![channel(1), channel(2)];
+        let campaign = Campaign::parse(&campaign_json("rust"), &HashMap::new(), now).unwrap();
+        let mut settings = Settings {
+            games_to_watch: vec!["Rust".to_owned()],
+            streamers_to_watch: vec![channels[1].identity.clone()],
+            ..Default::default()
+        };
+        channels[1].drops_enabled = false;
+        let choose = |channels: &[Channel], settings: &Settings, manual| {
+            select_channel(
+                channels,
+                std::slice::from_ref(&campaign),
+                settings,
+                now,
+                Some(2),
+                manual,
+            )
+        };
+        assert_eq!(choose(&channels, &settings, None), Some(1));
+        channels[0].broadcast_id = None;
+        assert_eq!(choose(&channels, &settings, None), Some(2));
+        assert_eq!(choose(&channels, &settings, Some(1)), None);
+        settings.mining_mode = crate::config::MiningMode::Drops;
+        assert_eq!(choose(&channels, &settings, None), None);
+        settings.mining_mode = crate::config::MiningMode::Hybrid;
+        channels[1].identity.login = "reassigned".into();
+        assert_eq!(choose(&channels, &settings, None), None);
     }
 
     #[test]

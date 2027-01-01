@@ -55,8 +55,8 @@ impl Mining {
             .channels
             .iter()
             .find(|c| Some(c.identity.id) == self.watching && c.online())?;
-        let eligible = if settings.watchtime() {
-            settings.streamers_to_watch.iter().any(|saved| {
+        let eligible = if self.watch_source == Source::Streamers {
+            settings.saved_streamers().iter().any(|saved| {
                 saved.id == channel.identity.id && saved.login == channel.identity.login
             })
         } else if let Some(manual) = self.manual {
@@ -292,7 +292,7 @@ impl Mining {
         settings: &Settings,
     ) -> Option<(&Campaign, &Drop)> {
         let now = Utc::now();
-        if settings.watchtime() {
+        if settings.watchtime() || self.watch_source == Source::Streamers {
             return None;
         }
         let channel = self.channels.iter().find(|c| c.identity.id == channel)?;
@@ -364,15 +364,13 @@ impl Mining {
             self.manual = None;
             self.publish = true;
         }
-        if settings.watchtime() {
-            // Claims are still durable, but a Drops successor never gates Watchtime.
-            self.claim_wait = None;
-            self.poll_at = None;
-        }
         let checked_at = Instant::now();
         self.avoided.retain(|_, until| checked_at < *until);
-        let next = select_channel_avoiding(
-            &self.channels,
+        let selection = ChannelSources {
+            drops: &self.channels,
+            streamers: &self.channels,
+        }
+        .select(
             &self.campaigns,
             settings,
             now,
@@ -380,14 +378,29 @@ impl Mining {
             self.manual.map(|manual| manual.channel),
             |id| self.avoided.contains_key(&id),
         );
-        if next != self.watching {
-            self.reset_broadcast();
+        let next = selection.map(|(id, _)| id);
+        let source = selection.map_or(Source::Drops, |(_, source)| source);
+        if settings.watchtime() || source == Source::Streamers {
+            // A late claim receipt stays durable but cannot gate a saved watch.
+            self.claim_wait = None;
+            self.poll_at = None;
+        }
+        if next != self.watching || source != self.watch_source {
+            let changed_channel = next != self.watching;
+            let automatic_drops = self.watch_source == Source::Drops
+                && source == Source::Drops
+                && self.manual.is_none();
+            if changed_channel {
+                self.reset_broadcast();
+            } else {
+                // The same broadcast can gain or lose an eligible Drop. Keep
+                // playback and beacon cadence, but retire its old progress poll.
+                self.reset_progress();
+            }
             self.watching = next;
-            // Confirmations can alternate the Smart leader every minute. Only
-            // automatic Drops switches should keep that interval.
-            if settings.watchtime()
-                || self.manual.is_some()
-                || settings.mining_priority_mode != MiningPriorityMode::Smart
+            self.watch_source = source;
+            if changed_channel
+                && (!automatic_drops || settings.mining_priority_mode != MiningPriorityMode::Smart)
             {
                 self.next_watch = self.watch_started;
             }
@@ -412,10 +425,16 @@ impl Mining {
     pub(super) fn reset_broadcast(&mut self) {
         self.cancel_watch();
         self.playback = None;
-        self.watch_started = Instant::now();
+        self.reset_progress();
         self.next_playback = self.watch_started;
-        self.watch_progress = None;
         self.watch_failures = 0;
+    }
+
+    fn reset_progress(&mut self) {
+        self.poll_cancel.cancel();
+        self.poll_cancel = CancellationToken::new();
+        self.watch_started = Instant::now();
+        self.watch_progress = None;
         self.poll_at = None;
         self.last_progress = None;
         self.claim_wait = None;
@@ -485,7 +504,8 @@ impl Mining {
         settings: &Settings,
         now: Instant,
     ) {
-        if settings.watchtime()
+        if self.watch_source == Source::Streamers
+            || settings.watchtime()
             || settings.mining_paused
             || self.watching != Some(channel)
             || requested_at < self.watch_started

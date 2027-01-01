@@ -602,7 +602,7 @@ async fn queued_mode_round_trip_supersedes_manual_watches_and_lookups_across_ren
     // Hold both notifications until both disk writes finish, as can happen
     // while the supervisor drains an old network generation.
     let mut queued = vec![];
-    for mode in ["watchtime", "drops"] {
+    for mode in ["watchtime", "hybrid"] {
         let app = app.clone();
         let write = tokio::spawn(async move {
             app.update_settings(json!({"mining_mode":mode}))
