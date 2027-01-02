@@ -272,6 +272,28 @@ export default function MiningPreferences() {
               className="relative min-h-0 min-w-0 focus-visible:bg-field lg:overflow-y-auto"
             >
               <div className="space-y-5">
+                <Field label={t('mining_mode')} detail={t('mining_mode_help')}>
+                  <select
+                    className="field"
+                    value={draft.mining_mode}
+                    disabled={!connected}
+                    onChange={(event) =>
+                      change('mining_mode', event.target.value as SettingsData['mining_mode'])
+                    }
+                  >
+                    <option value="drops">{t('mode_drops')}</option>
+                    <option value="watchtime">{t('mode_watchtime')}</option>
+                  </select>
+                </Field>
+                <div className="flex items-center gap-1">
+                  <Check
+                    label={t('watchtime_fallback')}
+                    checked={draft.watchtime_fallback}
+                    disabled={!connected || draft.mining_mode === 'watchtime'}
+                    onChange={(value) => change('watchtime_fallback', value)}
+                  />
+                  <HelpButton label={t('watchtime_fallback')} text={t('watchtime_fallback_help')} />
+                </div>
                 <div className="flex items-center gap-1">
                   <Check
                     label={t('auto_claim_drops')}
@@ -292,15 +314,6 @@ export default function MiningPreferences() {
                     label={t('skip_insufficient_time')}
                     text={t('skip_insufficient_time_help')}
                   />
-                </div>
-                <div className="flex items-center gap-1">
-                  <Check
-                    label={t('watchtime_fallback')}
-                    checked={draft.watchtime_fallback}
-                    disabled={!connected}
-                    onChange={(value) => change('watchtime_fallback', value)}
-                  />
-                  <HelpButton label={t('watchtime_fallback')} text={t('watchtime_fallback_help')} />
                 </div>
                 <fieldset disabled={!connected} className="space-y-2">
                   <legend className="flex items-center gap-1 text-[13px] font-medium">

@@ -353,6 +353,7 @@
             "back_to_settings": "Back to Settings",
             "now_mining": "Now mining",
             "mining_mode": "Mining mode",
+            "mining_mode_help": "Drops prioritizes eligible rewards. Watchtime watches only the first live streamer on your list. Changing modes ends any manual watch.",
             "mode_drops": "Drops",
             "mode_watchtime": "Watchtime",
             "now_watching": "Now watching",
