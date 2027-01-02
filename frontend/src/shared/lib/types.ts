@@ -227,6 +227,7 @@ export interface Snapshot {
   protocol: number;
   instance: string;
   revision: number;
+  mode_revision?: number;
   history_revision: number;
   history_clear_revision: number;
   activity: ActivityEvent[];

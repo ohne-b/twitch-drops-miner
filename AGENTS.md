@@ -815,6 +815,8 @@ embed it and run without a build tool/runtime companion. Production builds never
   Settings responses include the account instance and publication revision on HTTP and
   IPC. Use the latest acknowledged settings for subsequent edits until the feed reaches
   that revision. Keep the opaque settings revision for conflict checks.
+  Publish the last mode change in `mode_revision` so a round trip between updates also
+  clears obsolete manual actions. Preserve the open streamer picker, query and focus.
   Show the same current reward or streamer on both tabs using the published account state.
   During fallback, keep Channels and Up next available on Drops and show Now watching
   without reward progress. In Watchtime mode, link to Mining preferences from Drops

@@ -401,10 +401,22 @@ test('older preference updates cannot undo the latest mode save', async ({ page 
   updates.release();
 });
 
-test('a confirmed mode change clears manual channel errors on both tabs', async ({
-  page,
-  request,
-}) => {
+test('a mode update leaves the open streamer picker and focus intact', async ({ page }) => {
+  const updates = await delayUpdates(page, '/?tab=watchtime&edit=priorities');
+  const mode = page.getByRole('combobox', { name: 'Mining mode', exact: true });
+  await savePreference(page, () => mode.selectOption('watchtime'));
+  await page.getByRole('link', { name: 'Back to mining' }).click();
+  await expect(page.getByRole('link', { name: 'Edit', exact: true })).toBeFocused();
+  await page.getByRole('button', { name: 'Add streamer' }).click();
+  const input = page.getByRole('dialog', { name: 'Add streamer' }).getByRole('combobox');
+  await input.fill('harbor');
+  updates.release();
+  await expect(page.getByRole('region', { name: 'Now watching' })).toBeVisible();
+  await expect(input).toHaveValue('harbor');
+  await expect(input).toBeFocused();
+});
+
+async function rejectManualSelection(page: Page) {
   await page.route('**/api/accounts/primary/channels/select', (route) =>
     route.fulfill({ status: 503, json: { detail: 'unavailable' } }),
   );
@@ -415,6 +427,14 @@ test('a confirmed mode change clears manual channel errors on both tabs', async 
   const views = page.getByRole('navigation', { name: 'Mining views' });
   await views.getByRole('link', { name: 'Watchtime' }).click();
   await expect(error).toBeVisible();
+  return { error, views };
+}
+
+test('a confirmed mode change clears manual channel errors on both tabs', async ({
+  page,
+  request,
+}) => {
+  const { error, views } = await rejectManualSelection(page);
   const save = async (mining_mode: string) =>
     expect((await request.post('/api/settings', { headers, data: { mining_mode } })).ok()).toBe(
       true,
@@ -424,6 +444,25 @@ test('a confirmed mode change clears manual channel errors on both tabs', async 
   await expect(error).toHaveCount(0);
   await save('drops');
   await views.getByRole('link', { name: 'Drops' }).click();
+  await expect(page.getByRole('region', { name: 'Now mining' })).toBeVisible();
+  await expect(error).toHaveCount(0);
+});
+
+test('a mode round trip during disconnect clears obsolete manual errors', async ({
+  page,
+  request,
+}) => {
+  const { error } = await rejectManualSelection(page);
+  const add = page.getByRole('button', { name: 'Add streamer' });
+  await page.context().setOffline(true);
+  await expect(add).toBeDisabled();
+  for (const mining_mode of ['watchtime', 'drops']) {
+    expect((await request.post('/api/settings', { headers, data: { mining_mode } })).ok()).toBe(
+      true,
+    );
+  }
+  await page.context().setOffline(false);
+  await expect(add).toBeEnabled();
   await expect(page.getByRole('region', { name: 'Now mining' })).toBeVisible();
   await expect(error).toHaveCount(0);
 });
