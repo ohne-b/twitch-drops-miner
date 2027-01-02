@@ -450,3 +450,37 @@ async fn manual_lookup_keeps_the_acknowledgement_of_the_same_fallback_broadcast(
     assert!(miner.poll_at.is_none());
     pool.close().await;
 }
+
+#[tokio::test]
+async fn saved_game_alone_cannot_start_special_drops_without_an_allowlist() {
+    for (id, name) in [(509663, "Special Events"), (509672, "IRL")] {
+        let server = MockServer::start().await;
+        let (_dir, mut miner, _, mut pool) = miner(&server).await;
+        let mut settings = with_streamers(&mut miner, &pool).await;
+        settings.games_to_watch = vec![name.into()];
+        let campaign = &mut miner.campaigns[0];
+        campaign.game.id = id;
+        campaign.game.name = name.into();
+        campaign.allowed_channels.clear();
+        let mut saved = miner.streamers[1].clone();
+        saved.game = Some(campaign.game.clone());
+        miner.reselect(&settings).await;
+        assert_eq!(miner.watching, Some(20));
+
+        let now = Instant::now();
+        miner.refresh_streamers.insert(10, now);
+        miner.update_channels(vec![saved], now, Source::Streamers, &settings);
+        miner.reselect(&settings).await;
+        assert!(miner.refresh_channels.contains_key(&10));
+        assert_eq!(miner.watching, Some(20));
+        assert!(miner.active_drop(&settings, Utc::now()).is_none());
+
+        let mut verified = miner.channels[0].clone();
+        verified.drops_enabled = true;
+        miner.update_channels(vec![verified], Instant::now(), Source::Drops, &settings);
+        miner.reselect(&settings).await;
+        assert_eq!(miner.watching, Some(10));
+        assert!(miner.active_drop(&settings, Utc::now()).is_some());
+        pool.close().await;
+    }
+}
