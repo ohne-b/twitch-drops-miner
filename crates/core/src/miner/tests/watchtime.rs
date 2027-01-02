@@ -633,10 +633,14 @@ async fn queued_mode_round_trip_supersedes_manual_watches_and_lookups_across_ren
     assert!(miner.jobs.is_empty());
     assert!(!app.snapshot.read().await.manual_mode.active);
 
+    let mut previous = 0;
     for (request, write) in queued {
         intent.send_modify(|v| v.settings += 1);
         request.complete.send(Ok(())).unwrap();
-        write.await.unwrap();
+        let update = write.await.unwrap();
+        assert!(update.revision > previous);
+        assert!(update.revision <= app.snapshot.read().await.revision);
+        previous = update.revision;
     }
     for renew in [false, true] {
         if renew {

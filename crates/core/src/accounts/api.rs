@@ -338,7 +338,7 @@ impl AccountManager {
             }
             .await;
             results.push(match result {
-                Ok(settings) => json!({"id":target.id,"ok":true,"revision":settings.revision}),
+                Ok(update) => json!({"id":target.id,"ok":true,"revision":update.settings.revision}),
                 Err(error) => json!({"id":target.id,"ok":false,"error":error.to_string()}),
             });
         }

@@ -330,7 +330,7 @@ impl Application {
     pub(crate) async fn change_settings(
         &self,
         update: impl FnOnce(&SettingsView) -> Result<crate::config::Settings, AppError>,
-    ) -> Result<SettingsView, AppError> {
+    ) -> Result<api::SettingsUpdate, AppError> {
         let current = self.snapshot.read().await.settings.clone();
         let next = update(&current)?;
         let data = self.data.clone();
@@ -384,6 +384,12 @@ impl Application {
         state.settings.values = next;
         state.settings.revision = revision;
         state.settings.refresh_game_keys();
-        Ok(state.settings.clone())
+        // Capture this write's publication while the guard still excludes later saves.
+        Ok(api::SettingsUpdate {
+            success: true,
+            settings: state.settings.clone(),
+            instance: state.instance.clone(),
+            revision: state.next_revision(),
+        })
     }
 }

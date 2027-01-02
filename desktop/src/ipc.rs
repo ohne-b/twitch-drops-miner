@@ -138,7 +138,7 @@ impl Request {
                 if patch.to_string().len() > 1024 * 1024 {
                     return Err(AppError::InvalidRequest);
                 }
-                return Ok(json!({"success":true,"settings":app.update_settings(patch).await?}));
+                return Ok(json!(app.update_settings(patch).await?));
             }
             Self::SelectChannel(selection) => app.select_channel(selection).await?,
             Self::Games(query) => return Ok(json!(app.games(query).await?)),

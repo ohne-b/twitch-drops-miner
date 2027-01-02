@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use chrono::{NaiveDate, NaiveDateTime};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
@@ -10,6 +10,14 @@ use super::{
     message,
 };
 use crate::{config::GameMetadata, dto::SettingsView, store::HistoryFilter};
+
+#[derive(Serialize)]
+pub struct SettingsUpdate {
+    pub success: bool,
+    pub settings: SettingsView,
+    pub instance: String,
+    pub revision: u64,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,7 +105,10 @@ impl Application {
         }
     }
 
-    pub async fn update_settings(self: &Arc<Self>, patch: Value) -> Result<SettingsView, AppError> {
+    pub async fn update_settings(
+        self: &Arc<Self>,
+        patch: Value,
+    ) -> Result<SettingsUpdate, AppError> {
         let permit = self
             .settings_slot
             .clone()
@@ -267,6 +278,9 @@ mod tests {
         })).map_err(|_| AppError::InvalidSettings)).await.unwrap();
         {
             let state = app.snapshot.read().await;
+            assert_eq!(saved.instance, state.instance);
+            assert_eq!(saved.revision, state.revision);
+            assert_eq!(saved.settings.revision, state.settings.revision);
             assert!(state.channels.is_empty());
             assert!(state.current_drop.is_none());
             assert!(state.mining.channel_id.is_none());
@@ -288,7 +302,7 @@ mod tests {
         ));
         assert_eq!(
             serde_json::to_value(app.data.settings().unwrap()).unwrap(),
-            serde_json::to_value(saved.values).unwrap()
+            serde_json::to_value(saved.settings.values).unwrap()
         );
     }
 
