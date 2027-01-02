@@ -307,6 +307,8 @@
             "auto_claim_drops": "Automatically claim drops",
             "skip_insufficient_time": "Skip drops with insufficient time",
             "skip_insufficient_time_help": "Automatically skip rewards when their remaining watch time, including required earlier drops, exceeds the time left. Skipped rewards stay in Campaigns and can return if progress or deadlines change. Manual watching and claims are unaffected. Twitch may still delay progress.",
+            "watchtime_fallback": "Watch saved streamers when idle",
+            "watchtime_fallback_help": "In Drops mode, watch the first live streamer on your Watchtime list when no eligible Drops stream is live. Mining resumes automatically when Drops are available again.",
             "show_progress_percentage": "Show progress percentage",
             "progress_display": "Progress display",
             "show_progress_time": "Show watched / required time",

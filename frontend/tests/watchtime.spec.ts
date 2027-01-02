@@ -53,6 +53,52 @@ for (const width of [1440, 320]) {
     });
   });
 
+  test(`idle watching can be disabled independently of Watchtime at ${width}px`, async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const settings = async () => (await request.get('/api/settings')).json();
+    const streamers = [harbor, northwind];
+    expect(
+      (
+        await request.post('/api/settings', {
+          headers,
+          data: { games_to_watch: [], streamers_to_watch: streamers },
+        })
+      ).ok(),
+    ).toBe(true);
+    await page.goto('/');
+    await expect(page).toHaveTitle('Watching Harbor - Drops Miner');
+    await page.getByRole('link', { name: 'Edit', exact: true }).click();
+    const name = 'Watch saved streamers when idle';
+    const control = page.getByRole('checkbox', { name });
+    await expect(control).toBeChecked();
+    await page.getByRole('button', { name: name + ' help' }).click();
+    await expect(page.getByRole('note', { name: name + ' help' })).toContainText('Watchtime list');
+    await page.keyboard.press('Escape');
+    await control.press('Space');
+    await expect.poll(settings).toMatchObject({
+      mining_mode: 'drops',
+      watchtime_fallback: false,
+      streamers_to_watch: streamers,
+    });
+    await page.reload();
+    await expect(control).not.toBeChecked();
+    await page.getByRole('link', { name: 'Back to mining' }).click();
+    await expect(page).toHaveTitle('Idle - Drops Miner');
+    const mode = page.getByRole('group', { name: 'Mining mode' });
+    await mode.getByRole('button', { name: 'Watchtime' }).click();
+    await expect(page).toHaveTitle('Watching Harbor - Drops Miner');
+    await mode.getByRole('button', { name: 'Drops' }).click();
+    await expect(page).toHaveTitle('Idle - Drops Miner');
+    await page.getByRole('link', { name: 'Edit', exact: true }).click();
+    await control.check();
+    await expect.poll(settings).toMatchObject({ mining_mode: 'drops', watchtime_fallback: true });
+    await page.getByRole('link', { name: 'Back to mining' }).click();
+    await expect(page).toHaveTitle('Watching Harbor - Drops Miner');
+  });
+
   test(`Watchtime saves ranked live and offline streamers and preserves Drops at ${width}px`, async ({
     page,
     request,

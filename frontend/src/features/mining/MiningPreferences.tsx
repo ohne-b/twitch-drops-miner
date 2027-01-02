@@ -293,6 +293,15 @@ export default function MiningPreferences() {
                     text={t('skip_insufficient_time_help')}
                   />
                 </div>
+                <div className="flex items-center gap-1">
+                  <Check
+                    label={t('watchtime_fallback')}
+                    checked={draft.watchtime_fallback}
+                    disabled={!connected}
+                    onChange={(value) => change('watchtime_fallback', value)}
+                  />
+                  <HelpButton label={t('watchtime_fallback')} text={t('watchtime_fallback_help')} />
+                </div>
                 <fieldset disabled={!connected} className="space-y-2">
                   <legend className="flex items-center gap-1 text-[13px] font-medium">
                     {t('progress_display')}
