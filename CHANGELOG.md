@@ -1,5 +1,17 @@
 # Changelog
 
+## [v2.7.0-rc.1](https://github.com/ohne-b/twitch-drops-miner/releases/tag/v2.7.0-rc.1) — 2027-01-02
+
+- star one reward per account in Campaigns to prioritize it and its prerequisites without changing your game list ([#159](https://github.com/ohne-b/twitch-drops-miner/pull/159))
+- choose Smart priority to mine the selected game with the least time to spare after accounting for required watch time ([#159](https://github.com/ohne-b/twitch-drops-miner/pull/159))
+- save streamers in priority order and use Watchtime mode to watch the first one who is live, even without Drops ([#160](https://github.com/ohne-b/twitch-drops-miner/pull/160))
+- watch saved streamers when no eligible Drops stream is live and return to Drops automatically. “Watch saved streamers when idle” is on by default ([#161](https://github.com/ohne-b/twitch-drops-miner/pull/161))
+- switch between the Drops and Watchtime tabs without interrupting the current watch. Choose what runs in Mining preferences ([#161](https://github.com/ohne-b/twitch-drops-miner/pull/161))
+- retry the original failed bulk action and ask again before linking saved rewards if you closed the sign-in dialog ([#156](https://github.com/ohne-b/twitch-drops-miner/pull/156))
+- prevent stale dashboard updates after reconnecting and cancel pending manual channel selections when clearing the cache ([#157](https://github.com/ohne-b/twitch-drops-miner/pull/157))
+
+Before downgrading to v2.6.0, switch any account using Smart priority to “Default (manual order)”. v2.6.0 cannot load settings saved with Smart priority.
+
 ## [v2.6.0](https://github.com/ohne-b/twitch-drops-miner/releases/tag/v2.6.0) — 2026-12-21
 
 - add “Skip drops with insufficient time” in Mining Preferences, off by default. Skipped rewards stay visible in Campaigns with an explanation ([#151](https://github.com/ohne-b/twitch-drops-miner/pull/151))
