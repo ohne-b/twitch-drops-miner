@@ -426,7 +426,9 @@ embed it and run without a build tool/runtime companion. Production builds never
   estimates, and recover at 15 unconfirmed estimates. Only currently eligible drop progress
   suppresses fallback. Keep the beacon address in sync across Drops and saved streamer
   rows for the same broadcaster and broadcast, including when a failed or unacknowledged
-  beacon invalidates it. Three consecutive current-stream watch failures renew the network generation;
+  beacon invalidates it. Before updating either list, take the address from the current
+  matching broadcast. Discard cached addresses carried by incoming metadata.
+  Three consecutive current-stream watch failures renew the network generation;
   successful acknowledgements reset this count. Automatic selection then avoids that stream
   for ten minutes, across the renewal: it ranks the remaining eligible streams normally,
   keeps the current one among equals, and may mine a lower-priority game until the cooldown

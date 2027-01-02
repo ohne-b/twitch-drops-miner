@@ -374,10 +374,10 @@ impl Mining {
             {
                 channel.viewers = current.viewers;
             }
-            if current.broadcast_id == channel.broadcast_id {
-                // Metadata refreshes must preserve both beacon acknowledgements and invalidations.
-                channel.beacon_url.clone_from(&current.beacon_url);
-            } else if self.watch_source == source && self.watching == Some(id) {
+            if current.broadcast_id != channel.broadcast_id
+                && self.watch_source == source
+                && self.watching == Some(id)
+            {
                 // A missed offline/online pair can replace the broadcast in place.
                 self.reset_broadcast();
                 if channel.online() {
@@ -387,12 +387,20 @@ impl Mining {
         }
     }
 
-    // Reconcile both lists before filling in any missing display metadata.
     fn reconcile_broadcast(&mut self, incoming: &mut Channel, source: Source, at: Instant) -> bool {
+        let id = incoming.identity.id;
+        // Only watch results own the beacon address. A metadata request can predate
+        // an acknowledgement or invalidation, even on the first update of either list.
+        incoming.beacon_url = self
+            .channels
+            .iter()
+            .chain(&self.streamers)
+            .find(|row| row.identity.id == id && row.broadcast_id == incoming.broadcast_id)
+            .and_then(|row| row.beacon_url.clone());
+
         if self.streamers.is_empty() && self.broadcast_checks.is_empty() {
             return true;
         }
-        let id = incoming.identity.id;
         let same_identity = |c: &&mut Channel| c.identity.matches(&incoming.identity);
         let key = broadcast_key(incoming);
         let saved = self.streamers.iter_mut().find(same_identity);

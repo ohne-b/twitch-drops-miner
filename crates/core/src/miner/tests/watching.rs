@@ -371,6 +371,66 @@ async fn failed_beacon_is_rediscovered_after_switching_roles_and_back() {
 }
 
 #[tokio::test]
+async fn newly_enabled_fallback_keeps_the_latest_beacon_after_delayed_discovery() {
+    for acknowledged in [false, true] {
+        let server = MockServer::start().await;
+        let (_dir, mut miner, intent, mut pool) = miner(&server).await;
+        let mut settings = Settings {
+            games_to_watch: vec!["Rust".into()],
+            streamers_to_watch: vec![miner.channels[0].identity.clone()],
+            watchtime_fallback: false,
+            ..Settings::default()
+        };
+        watchtime::save(&mut miner, &intent, &pool, &settings).await;
+        settings.watchtime_fallback = true;
+        watchtime::save(&mut miner, &intent, &pool, &settings).await;
+        assert!(!miner.streamers[0].online());
+
+        let url: url::Url = format!("{}/track", server.uri()).parse().unwrap();
+        miner.channels[0].beacon_url = (!acknowledged).then_some(url.clone());
+        let started = Instant::now();
+        let mut directory = miner.channels[0].clone();
+        directory.drops_enabled = false;
+        let mut watch = miner.channels[0].clone();
+        let expected = acknowledged.then_some(url);
+        watch.beacon_url = expected.clone();
+        assert!(miner.accept_beacon(watch, Instant::now(), Instant::now()));
+
+        miner.replace_channels(vec![directory], started, &pool);
+        miner.reselect(&settings).await;
+        assert!(miner.watch_source == Source::Streamers);
+        assert_eq!(miner.channels[0].beacon_url, expected);
+        assert_eq!(miner.streamers[0].beacon_url, expected);
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
+async fn discovery_reuses_a_saved_beacon_only_for_the_same_broadcast() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = fallback::with_streamers(&mut miner, &pool).await;
+    miner.event(Event::Offline(20)).await.unwrap();
+    let mut directory = miner.channels[0].clone();
+    miner.replace_channels(vec![], Instant::now(), &pool);
+    miner.reselect(&settings).await;
+    assert!(miner.watch_source == Source::Streamers);
+    let mut watch = miner.watch_channel(&settings).unwrap().clone();
+    watch.beacon_url = Some(format!("{}/track", server.uri()).parse().unwrap());
+    assert!(miner.accept_beacon(watch, Instant::now(), Instant::now()));
+
+    miner.replace_channels(vec![directory.clone()], Instant::now(), &pool);
+    miner.reselect(&settings).await;
+    assert!(miner.watch_source == Source::Drops);
+    assert!(miner.channels[0].beacon_url.is_some());
+    directory.broadcast_id = Some("replacement".into());
+    miner.replace_channels(vec![directory], Instant::now(), &pool);
+    assert!(miner.channels[0].beacon_url.is_none());
+    assert!(miner.streamers[1].beacon_url.is_none());
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn beacon_updates_require_both_the_broadcaster_and_broadcast_to_match() {
     let server = MockServer::start().await;
     let (_dir, mut miner, _, mut pool) = miner(&server).await;
