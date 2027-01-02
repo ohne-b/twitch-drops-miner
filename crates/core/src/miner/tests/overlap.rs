@@ -331,6 +331,12 @@ async fn saved_game_change_fences_older_drops_metadata_on_the_same_broadcast() {
         assert_eq!(miner.watching, Some(20));
         assert!(miner.active_drop(&settings, Utc::now()).is_none());
 
+        // A later check without a game must also keep the newer category evidence.
+        let mut missing = miner.streamers[1].clone();
+        missing.game = None;
+        let latest = later + Duration::from_millis(1);
+        miner.refresh_streamers.insert(10, latest);
+        miner.update_channels(vec![missing], latest, Source::Streamers, &settings);
         miner.replace_channels(vec![old.clone()], earlier, &pool);
         miner.reselect(&settings).await;
         assert_eq!(miner.watching, Some(20));
@@ -375,4 +381,55 @@ async fn a_saved_category_change_preserves_a_manual_watch_and_its_broadcast() {
         assert!(miner.refresh_channels.contains_key(&10));
     }
     pool.close().await;
+}
+
+#[tokio::test]
+async fn missing_saved_game_does_not_override_a_directory_category_change() {
+    for saved_first in [true, false] {
+        for eligible in [true, false] {
+            let server = MockServer::start().await;
+            let (_dir, mut miner, _, mut pool) = miner(&server).await;
+            let settings = with_streamers(&mut miner, &pool).await;
+            let rust = miner.channels[0].clone();
+            let mut other = rust.clone();
+            other.game = Some(Game::parse(&json!({"id":"2","name":"Other"})).unwrap());
+            other.drops_enabled = false;
+            let (before, after) = if eligible {
+                (other, rust)
+            } else {
+                (rust, other)
+            };
+            miner.replace_channels(vec![before], Instant::now(), &pool);
+            miner.reselect(&settings).await;
+            assert_eq!(miner.watching, Some(if eligible { 20 } else { 10 }));
+
+            let earlier = Instant::now();
+            let later = earlier + Duration::from_millis(1);
+            let directory = Job::Channels {
+                requested_at: earlier,
+                result: Ok(vec![after.clone()]),
+            };
+            let mut missing = miner.streamers[1].clone();
+            missing.game = None;
+            miner.refresh_streamers.insert(10, later);
+            let saved = Job::Streamers {
+                ids: vec![10],
+                requested_at: later,
+                result: Ok(vec![missing]),
+            };
+            for job in if saved_first {
+                [saved, directory]
+            } else {
+                [directory, saved]
+            } {
+                miner.complete(job, &pool).await.unwrap();
+                miner.reselect(&settings).await;
+            }
+            assert_eq!(miner.channels[0].game_id(), after.game_id());
+            assert_eq!(miner.streamers[1].game_id(), after.game_id());
+            assert_eq!(miner.watching, Some(if eligible { 10 } else { 20 }));
+            assert_eq!(miner.active_drop(&settings, Utc::now()).is_some(), eligible);
+            pool.close().await;
+        }
+    }
 }

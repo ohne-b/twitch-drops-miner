@@ -4,13 +4,41 @@ use crate::twitch::channels::MAX_CHANNELS;
 pub(super) struct BroadcastCheck {
     at: Instant,
     broadcast_id: Option<String>,
-    game_id: Option<u64>,
+    // StreamInfo can confirm a live broadcast without reporting its game.
+    game: Option<(Instant, u64)>,
 }
 
 impl BroadcastCheck {
-    fn matches(&self, channel: &Channel) -> bool {
-        self.broadcast_id == channel.broadcast_id
-            && (self.game_id.is_none() || self.game_id == channel.game_id())
+    fn new(channel: &Channel, at: Instant) -> Self {
+        Self {
+            at,
+            broadcast_id: channel.broadcast_id.clone(),
+            game: channel.game_id().map(|id| (at, id)),
+        }
+    }
+
+    fn record(&mut self, channel: &Channel, source: Source, at: Instant) -> bool {
+        if at < self.at {
+            // A delayed Drops response can still supply missing eligibility or game
+            // information, but cannot contradict a newer broadcast or category.
+            if source != Source::Drops || self.broadcast_id != channel.broadcast_id {
+                return false;
+            }
+            if let Some((observed, id)) = self.game
+                && observed > at
+            {
+                return channel.game_id() == Some(id);
+            }
+        }
+        if self.broadcast_id != channel.broadcast_id {
+            *self = Self::new(channel, at);
+        } else {
+            self.at = self.at.max(at);
+            if let Some(id) = channel.game_id() {
+                self.game = Some((at, id));
+            }
+        }
+        true
     }
 }
 
@@ -321,8 +349,7 @@ impl Mining {
         }
     }
 
-    // A broadcast can occur in both lists. Order evidence by request time,
-    // allowing older Drops metadata only for the same broadcast and game.
+    // Reconcile both lists before filling in any missing display metadata.
     fn reconcile_broadcast(&mut self, incoming: &mut Channel, source: Source, at: Instant) -> bool {
         if self.streamers.is_empty() && self.broadcast_checks.is_empty() {
             return true;
@@ -335,24 +362,17 @@ impl Mining {
                     .eq_ignore_ascii_case(&incoming.identity.login)
         };
         let key = broadcast_key(incoming);
-        if let Some(newer) = self.broadcast_checks.get(&key)
-            && newer.at > at
-        {
-            return source == Source::Drops && newer.matches(incoming);
+        let saved = self.streamers.iter_mut().find(same_identity);
+        if let Some(check) = self.broadcast_checks.get_mut(&key) {
+            if !check.record(incoming, source, at) {
+                return false;
+            }
+        } else if saved.is_some() {
+            self.broadcast_checks
+                .insert(key, BroadcastCheck::new(incoming, at));
         }
-        let Some(saved) = self.streamers.iter_mut().find(same_identity) else {
-            return true;
-        };
+        let Some(saved) = saved else { return true };
         let changed = saved.broadcast_id != incoming.broadcast_id;
-        if source == Source::Streamers && !changed && incoming.game.is_none() {
-            // Missing optional metadata is not evidence of a category change.
-            incoming.game.clone_from(&saved.game);
-        }
-        let check = BroadcastCheck {
-            at,
-            broadcast_id: incoming.broadcast_id.clone(),
-            game_id: incoming.game_id(),
-        };
         match source {
             Source::Drops => {
                 if changed || incoming.game.is_some() {
@@ -366,7 +386,8 @@ impl Mining {
             }
             Source::Streamers => {
                 if let Some(listed) = self.channels.iter_mut().find(same_identity)
-                    && !check.matches(listed)
+                    && (listed.broadcast_id != incoming.broadcast_id
+                        || incoming.game.is_some() && incoming.game_id() != listed.game_id())
                 {
                     // A StreamInfo-only answer cannot certify Drops eligibility.
                     if listed.broadcast_id == incoming.broadcast_id {
@@ -383,9 +404,11 @@ impl Mining {
                             .or_insert(at);
                     }
                 }
+                if !changed && incoming.game.is_none() {
+                    incoming.game.clone_from(&saved.game);
+                }
             }
         }
-        self.broadcast_checks.insert(key, check);
         true
     }
 
