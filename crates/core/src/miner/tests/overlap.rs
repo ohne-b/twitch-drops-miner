@@ -128,7 +128,7 @@ async fn replacement_keeps_a_fresh_eligibility_check_after_a_late_update() {
                 .get(&10)
                 .is_some_and(|due| *due >= later)
         );
-        miner.update_channels(vec![replacement], later, Source::Drops);
+        miner.update_channels(vec![replacement], later, Source::Drops, &settings);
         miner.reselect(&settings).await;
         assert_eq!(miner.watching, Some(10));
         assert!(miner.refresh_channels.is_empty());
@@ -183,6 +183,7 @@ async fn removing_a_saved_identity_preserves_newer_evidence_during_lookup() {
                     vec![newer],
                     requested_at + Duration::from_millis(1),
                     Source::Streamers,
+                    &settings,
                 );
             }
             settings.streamers_to_watch.clear();
@@ -205,6 +206,7 @@ async fn removing_a_saved_identity_preserves_newer_evidence_during_lookup() {
                     vec![fresh],
                     Instant::now() + Duration::from_secs(1),
                     Source::Drops,
+                    &settings,
                 );
                 miner.reselect(&settings).await;
                 assert_eq!(miner.watching, Some(10));

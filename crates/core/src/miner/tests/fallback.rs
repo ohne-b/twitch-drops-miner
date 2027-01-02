@@ -21,7 +21,7 @@ pub(super) async fn with_streamers(miner: &mut Mining, pool: &PubSub) -> Setting
     let mut live = miner.streamers.clone();
     live[0].broadcast_id = Some("stream2".into());
     live[1].broadcast_id = miner.channels[0].broadcast_id.clone();
-    miner.update_channels(live, Instant::now(), Source::Streamers);
+    miner.update_channels(live, Instant::now(), Source::Streamers, &settings);
     miner.reselect(&settings).await;
     settings
 }
@@ -244,6 +244,72 @@ async fn renewal_restores_manual_selection_with_or_without_fallback() {
         assert!(miner.refresh_channels.contains_key(&10));
         pool.close().await;
     }
+}
+
+#[tokio::test]
+async fn saved_stream_going_live_after_empty_discovery_returns_to_verified_drops() {
+    let server = MockServer::start().await;
+    gql_mock(&server, |query| {
+        match query["operationName"].as_str().unwrap() {
+            "VideoPlayerStreamInfoOverlayChannel" => json!({"data":{"user":{
+                "id":"10","stream":{"id":"new"},
+                "broadcastSettings":{"game":{"id":"1","name":"Rust"}}
+            }}}),
+            "DirectoryPage_Game" => json!({"data":{"game":{"streams":{"edges":[{"node":{
+                "id":"new","broadcaster":{"id":"10","login":"streamer"}
+            }}]}}}}),
+            other => panic!("unexpected query {other}"),
+        }
+    })
+    .await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = with_streamers(&mut miner, &pool).await;
+    miner.event(Event::Offline(10)).await.unwrap();
+    miner.channels_dirty = false;
+    miner.replace_channels(vec![], Instant::now(), &pool);
+    miner.reselect(&settings).await;
+    miner.next_watch = Instant::now() + WATCH_INTERVAL;
+    assert_eq!(miner.watching, Some(20));
+
+    miner.event(Event::StreamUp(10)).await.unwrap();
+    miner.refresh_streamers.insert(10, Instant::now());
+    miner.schedule(&settings).await;
+    assert!(miner.busy.contains(&JobKind::Streamers));
+    assert!(!miner.busy.contains(&JobKind::Channels));
+    finish_job(&mut miner, &pool).await;
+    miner.reselect(&settings).await;
+    // StreamInfo alone cannot prove that the new broadcast has Drops.
+    assert_eq!(miner.watching, Some(20));
+    assert!(miner.watch_source == Source::Streamers);
+    miner.schedule(&settings).await;
+    assert!(miner.busy.contains(&JobKind::Channels));
+    finish_job(&mut miner, &pool).await;
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(10));
+    assert!(miner.watch_source == Source::Drops);
+    assert!(miner.active_drop(&settings, Utc::now()).is_some());
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn saved_category_changes_only_rediscover_new_drops_candidates() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = with_streamers(&mut miner, &pool).await;
+    let mut other = miner.campaigns[0].game.clone();
+    other.id = 2;
+    other.name = "Other".into();
+    let rust = miner.campaigns[0].game.clone();
+    for (game, expected) in [(other, false), (rust.clone(), true), (rust, false)] {
+        miner.channels_dirty = false;
+        let mut channel = miner.streamers[0].clone();
+        channel.game = Some(game);
+        let now = Instant::now();
+        miner.refresh_streamers.insert(20, now);
+        miner.update_channels(vec![channel], now, Source::Streamers, &settings);
+        assert_eq!(miner.channels_dirty, expected);
+    }
+    pool.close().await;
 }
 
 #[tokio::test]

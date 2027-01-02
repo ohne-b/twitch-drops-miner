@@ -255,7 +255,7 @@ impl Mining {
             } => {
                 let outcome = result.and_then(|channels| {
                     let complete = channels.len() == ids.len();
-                    self.update_channels(channels, requested_at, Source::Streamers);
+                    self.update_channels(channels, requested_at, Source::Streamers, &settings);
                     complete.then_some(()).ok_or(TwitchError::InvalidResponse)
                 });
                 // Do not block unrelated watches, claims, or later batches while
@@ -277,7 +277,9 @@ impl Mining {
             Job::Update {
                 result,
                 requested_at,
-            } => result.map(|channels| self.update_channels(channels, requested_at, Source::Drops)),
+            } => result.map(|channels| {
+                self.update_channels(channels, requested_at, Source::Drops, &settings)
+            }),
             Job::Playback {
                 state,
                 requested_at,

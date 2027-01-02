@@ -262,7 +262,8 @@ embed it and run without a build tool/runtime companion. Production builds never
   Match saved checks by ID and case-insensitive login so an obsolete login cannot hide a
   renamed broadcaster. Order evidence by request time. Preserve newer offline events and
   broadcast IDs through outstanding directory and manual lookups even after list edits.
-  Recheck Drops eligibility when a saved check finds a new broadcast.
+  Recheck Drops eligibility when a saved check finds a new broadcast. If a
+  potential match goes live or changes games outside the directory, refresh discovery.
   Deduplicate IDs and cap subscriptions and published rows at 199, keeping the active
   watch and ranked directory first. Check all saved identities even outside the topic limit.
   Resolve StreamInfo in batches of 20 with a 30-second timeout. Recheck every five

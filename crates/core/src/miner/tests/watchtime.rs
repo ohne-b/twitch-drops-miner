@@ -538,7 +538,12 @@ async fn replacement_broadcast_cancels_the_old_beacon_and_resets_its_failures() 
     let mut replacement = previous.clone();
     replacement.broadcast_id = Some("restarted".into());
     miner.refresh_streamers.insert(20, Instant::now());
-    miner.update_channels(vec![replacement], Instant::now(), Source::Streamers);
+    miner.update_channels(
+        vec![replacement],
+        Instant::now(),
+        Source::Streamers,
+        &settings,
+    );
     miner.reselect(&settings).await;
     finish_job(&mut miner, &pool).await;
     assert!(!miner.accept_beacon(previous, started, Instant::now()));

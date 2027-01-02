@@ -168,8 +168,12 @@ impl Mining {
         mut updated: Vec<Channel>,
         requested_at: Instant,
         source: Source,
+        settings: &Settings,
     ) {
         self.preserve_channel_events(&mut updated, requested_at, source);
+        if source == Source::Streamers && !settings.watchtime() && !self.channels_dirty {
+            self.channels_dirty = self.needs_directory_check(&updated, settings);
+        }
         let (channels, refresh) = match source {
             Source::Drops => (&mut self.channels, &mut self.refresh_channels),
             Source::Streamers => (&mut self.streamers, &mut self.refresh_streamers),
@@ -190,6 +194,27 @@ impl Mining {
             }
         }
         self.publish = true;
+    }
+
+    // Listed broadcasters get a direct eligibility refresh. For a saved-only
+    // broadcast, ask the directory to verify Drops before changing the watch.
+    fn needs_directory_check(&self, updates: &[Channel], settings: &Settings) -> bool {
+        let now = Utc::now();
+        let game_id = |c: &Channel| c.game.as_ref().map(|g| g.id);
+        updates.iter().any(|channel| {
+            let id = channel.identity.id;
+            channel.online()
+                && self.streamers.iter().any(|saved| {
+                    saved.identity.id == id
+                        && (saved.broadcast_id != channel.broadcast_id
+                            || game_id(saved) != game_id(channel))
+                })
+                && !self.channels.iter().any(|c| c.identity.id == id)
+                && self.campaigns.iter().any(|campaign| {
+                    campaign.channel_eligible(channel, channel.game.is_none())
+                        && campaign.can_mine(settings, now)
+                })
+        })
     }
 
     fn preserve_channel_events(
