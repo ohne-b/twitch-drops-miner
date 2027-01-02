@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import fixture from './fixture.json' with { type: 'json' };
 
@@ -300,7 +300,7 @@ for (const width of [1440, 320]) {
   });
 }
 
-test('a saved mode stays selected while account updates are delayed', async ({ page }) => {
+async function delayUpdates(page: Page, path = '/?edit=priorities') {
   let upgraded = false;
   let hold = true;
   const pending: (() => void)[] = [];
@@ -317,32 +317,88 @@ test('a saved mode stays selected while account updates are delayed', async ({ p
       else socket.send(message);
     });
   });
-  await page.goto('/?edit=priorities');
+  await page.goto(path);
   await expect.poll(() => upgraded).toBe(true);
+  return {
+    pending,
+    release() {
+      hold = false;
+      for (const deliver of pending) deliver();
+    },
+  };
+}
+
+async function savePreference(page: Page, change: () => Promise<unknown>, status = 200) {
+  const response = page.waitForResponse(
+    (response) => response.url().endsWith('/settings') && response.request().method() === 'POST',
+  );
+  await change();
+  expect((await response).status()).toBe(status);
+}
+
+test('a saved mode stays selected while account updates are delayed', async ({ page }) => {
+  const updates = await delayUpdates(page);
   const mode = page.getByRole('combobox', { name: 'Mining mode', exact: true });
-  const saved = () =>
-    page.waitForResponse(
-      (response) => response.url().endsWith('/settings') && response.request().method() === 'POST',
-    );
-  const first = saved();
-  await mode.selectOption('watchtime');
-  expect((await first).ok()).toBe(true);
-  await expect.poll(() => pending.length).toBeGreaterThan(0);
+  await savePreference(page, () => mode.selectOption('watchtime'));
+  await expect.poll(() => updates.pending.length).toBeGreaterThan(0);
   await expect(mode).toHaveValue('watchtime');
   await expect(
     page.getByRole('checkbox', { name: 'Watch saved streamers when idle' }),
   ).toBeDisabled();
-  const second = saved();
-  await page.getByRole('checkbox', { name: 'Automatically claim drops' }).uncheck();
-  expect((await second).ok()).toBe(true);
+  await savePreference(page, () =>
+    page.getByRole('checkbox', { name: 'Automatically claim drops' }).uncheck(),
+  );
   await page.getByRole('link', { name: 'Back to mining' }).click();
   await expect(page.getByRole('region', { name: 'Now mining' })).toBeVisible();
-  hold = false;
-  for (const deliver of pending) deliver();
+  updates.release();
   await expect(page.getByText('This account is set to Watchtime only.')).toBeVisible();
   await page.getByRole('link', { name: 'Mining preferences' }).click();
   await expect(mode).toHaveValue('watchtime');
   await expect(page.getByRole('checkbox', { name: 'Automatically claim drops' })).not.toBeChecked();
+});
+
+test('a successful mode retry uses the latest revision before the feed catches up', async ({
+  page,
+  request,
+}) => {
+  const updates = await delayUpdates(page);
+  const mode = page.getByRole('combobox', { name: 'Mining mode', exact: true });
+  expect(
+    (await request.post('/api/settings', { headers, data: { skip_insufficient_time: true } })).ok(),
+  ).toBe(true);
+  await savePreference(page, () => mode.selectOption('watchtime'), 409);
+  await savePreference(page, () =>
+    page.getByRole('button', { name: 'Try again', exact: true }).click(),
+  );
+  await expect(
+    page.getByRole('checkbox', { name: 'Skip drops with insufficient time' }),
+  ).toBeChecked();
+  await expect(mode).toHaveValue('watchtime');
+  await savePreference(page, () =>
+    page.getByRole('checkbox', { name: 'Automatically claim drops' }).uncheck(),
+  );
+  updates.release();
+  await expect(mode).toHaveValue('watchtime');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('older preference updates cannot undo the latest mode save', async ({ page }) => {
+  const updates = await delayUpdates(page);
+  const mode = page.getByRole('combobox', { name: 'Mining mode', exact: true });
+  const claim = page.getByRole('checkbox', { name: 'Automatically claim drops' });
+  await savePreference(page, () =>
+    page.getByRole('checkbox', { name: 'Watch saved streamers when idle' }).uncheck(),
+  );
+  await expect.poll(() => updates.pending.length).toBeGreaterThan(0);
+  await savePreference(page, () => claim.uncheck());
+  await savePreference(page, () => mode.selectOption('watchtime'));
+  updates.pending.shift()!();
+  await savePreference(page, () =>
+    page.getByRole('checkbox', { name: 'Skip drops with insufficient time' }).check(),
+  );
+  await expect(mode).toHaveValue('watchtime');
+  await expect(claim).not.toBeChecked();
+  updates.release();
 });
 
 test('a confirmed mode change clears manual channel errors on both tabs', async ({

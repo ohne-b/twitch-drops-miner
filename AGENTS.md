@@ -812,8 +812,9 @@ embed it and run without a build tool/runtime companion. Production builds never
   watch. Use `?tab=watchtime` for the saved list and keep the tab across account switches
   and trips to Mining preferences. Only Mining preferences changes the per-account mode.
   Keep the idle checkbox beside it and retain its value while disabled in Watchtime mode.
-  Use the acknowledged settings and revision for subsequent edits while waiting for
-  the account feed to publish the new mode and watch together.
+  Settings responses include the account instance and publication revision on HTTP and
+  IPC. Use the latest acknowledged settings for subsequent edits until the feed reaches
+  that revision. Keep the opaque settings revision for conflict checks.
   Show the same current reward or streamer on both tabs using the published account state.
   During fallback, keep Channels and Up next available on Drops and show Now watching
   without reward progress. In Watchtime mode, link to Mining preferences from Drops

@@ -43,9 +43,7 @@ export function MinerProvider({
   const autosave = useAutosave(
     state.acknowledged?.settings ?? state.data?.settings,
     state.hydrated,
-    (settings, revision) => {
-      dispatch({ type: 'settings', settings, revision });
-    },
+    (value) => dispatch({ type: 'settings', value }),
     request,
     accountId ?? 'none',
   );

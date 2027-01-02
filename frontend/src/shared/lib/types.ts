@@ -349,6 +349,8 @@ export interface ActivityEvent {
   count: number;
   recovered: boolean;
 }
+export type SettingsUpdate = Pick<Snapshot, 'settings' | 'instance' | 'revision'>;
+
 export interface StatePatch {
   account_id?: string;
   protocol: number;

@@ -1,8 +1,8 @@
-import type { Settings, Snapshot, StatePatch } from '../shared/lib/types';
+import type { SettingsUpdate, Snapshot, StatePatch } from '../shared/lib/types';
 
 export interface MinerState {
   data: Snapshot | null;
-  acknowledged?: { settings: Settings; replaces: Settings['revision'][] };
+  acknowledged?: SettingsUpdate;
   hydrated: boolean;
   incompatible: boolean;
   resync: boolean;
@@ -18,14 +18,11 @@ export type StateAction =
   | { type: 'patch'; value: StatePatch }
   | { type: 'disconnect' }
   | { type: 'incompatible' }
-  | { type: 'settings'; settings: Settings; revision?: string };
+  | { type: 'settings'; value: SettingsUpdate };
 
 function published(state: MinerState, data: Snapshot): MinerState {
-  // Several saves may finish before the account feed catches up. Keep the latest
-  // preferences only while the feed is showing a revision those saves replaced.
   const saved = state.acknowledged;
-  const waiting =
-    state.data?.instance === data.instance && saved?.replaces.includes(data.settings.revision);
+  const waiting = saved?.instance === data.instance && saved.revision > data.revision;
   return {
     data,
     acknowledged: waiting ? saved : undefined,
@@ -39,23 +36,16 @@ export function reducer(state: MinerState, action: StateAction): MinerState {
   if (action.type === 'disconnect') return { ...state, hydrated: false };
   if (action.type === 'incompatible') return { ...state, hydrated: false, incompatible: true };
   if (action.type === 'settings') {
-    const current = state.data;
-    if (!current) return state;
-    const saved = state.acknowledged;
-    const revision = (saved?.settings ?? current.settings).revision;
-    if (revision !== action.revision && revision !== action.settings.revision) return state;
-    // The response can advance the editor's revision, but only the account feed
-    // can replace the old channels, manual controls and progress on a mode change.
-    if (saved || current.settings.mining_mode !== action.settings.mining_mode) {
-      return {
-        ...state,
-        acknowledged: {
-          settings: action.settings,
-          replaces: [...(saved?.replaces ?? []), revision],
-        },
-      };
-    }
-    return { ...state, data: { ...current, settings: action.settings } };
+    // A save can arrive before its account publication, even after a conflict
+    // retry. Advance the editor only. The feed owns the live mode and watch.
+    const saved = action.value;
+    if (
+      saved.instance !== state.data?.instance ||
+      !Number.isSafeInteger(saved.revision) ||
+      saved.revision <= (state.acknowledged ?? state.data).revision
+    )
+      return state;
+    return { ...state, acknowledged: saved };
   }
   const value = action.value;
   if (value.protocol !== 2) return { ...state, hydrated: false, incompatible: true };

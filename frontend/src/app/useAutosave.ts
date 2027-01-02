@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ApiError, request } from '../shared/lib/api';
-import type { Filters, Settings } from '../shared/lib/types';
+import type { Filters, Settings, SettingsUpdate } from '../shared/lib/types';
 
 export type Changes = Partial<
   Omit<Settings, 'revision' | 'games_available' | 'game_keys' | 'inventory_filters'>
@@ -117,7 +117,7 @@ export const hasUnsavedDrafts = () =>
 export function useAutosave(
   settings: Settings | undefined,
   connected: boolean,
-  saved: (settings: Settings, previousRevision: string | undefined) => void,
+  saved: (update: SettingsUpdate) => void,
   scopedRequest: typeof request = request,
   accountId?: string,
 ) {
@@ -198,11 +198,11 @@ export function useAutosave(
       const base = refresh
         ? await scopedRequest<Settings>('/api/settings')
         : (baseline.current ?? latest.current);
-      const result = await scopedRequest<{ settings: Settings }>('/api/settings', {
+      const result = await scopedRequest<SettingsUpdate>('/api/settings', {
         ...sent,
         revision: base.revision,
       });
-      saved(result.settings, base.revision);
+      saved(result);
       baseline.current = result.settings;
       // Edits made while this request was in flight belong to the next save.
       queued.current = remainingChanges(queued.current, sent);

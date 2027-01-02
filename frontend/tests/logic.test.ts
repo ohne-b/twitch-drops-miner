@@ -23,8 +23,7 @@ it('waits for the worker publication when a mode change response arrives first',
   const saved = { ...snapshot.settings, mining_mode: 'watchtime' as const, revision: 'new' };
   const reply = reducer(current, {
     type: 'settings',
-    settings: saved,
-    revision: snapshot.settings.revision,
+    value: { settings: saved, instance: 'miner', revision: 2 },
   });
   expect(reply.data).toBe(current.data);
   expect(reply.acknowledged?.settings).toBe(saved);
@@ -43,33 +42,33 @@ it('waits for the worker publication when a mode change response arrives first',
   expect(published.data?.current_drop).toBeNull();
   expect(published.data?.channels).toEqual([]);
 });
-it('keeps follow-up edits through intermediate publications and yields to newer settings', () => {
+it('orders saved preferences and account publications within one miner instance', () => {
   const initial = { ...snapshot, protocol: 2, instance: 'miner', revision: 1 };
-  const first = { ...snapshot.settings, mining_mode: 'watchtime' as const, revision: 'one' };
-  const second = { ...first, auto_claim_drops: false, revision: 'two' };
+  const first = { ...snapshot.settings, auto_claim_drops: false, revision: 'one' };
+  const second = { ...first, mining_mode: 'watchtime' as const, revision: 'two' };
   const current = reducer(initialState, { type: 'snapshot', value: initial });
-  const switched = reducer(current, {
-    type: 'settings',
-    settings: first,
-    revision: snapshot.settings.revision,
-  });
-  const edited = reducer(switched, { type: 'settings', settings: second, revision: 'one' });
-  const intermediate = reducer(edited, {
+  const edit = { settings: first, instance: 'miner', revision: 2 };
+  const change = { settings: second, instance: 'miner', revision: 4 };
+  const edited = reducer(current, { type: 'settings', value: edit });
+  const switched = reducer(edited, { type: 'settings', value: change });
+  expect(reducer(switched, { type: 'settings', value: edit })).toBe(switched);
+  const intermediate = reducer(switched, {
     type: 'snapshot',
     value: { ...initial, revision: 2, settings: first },
   });
   expect(intermediate.acknowledged?.settings).toBe(second);
   const remote = reducer(intermediate, {
     type: 'snapshot',
-    value: { ...initial, revision: 3, settings: { ...first, revision: 'remote' } },
+    value: { ...initial, revision: 5, settings: { ...first, revision: 'remote' } },
   });
   expect(remote.acknowledged).toBeUndefined();
-  expect(reducer(remote, { type: 'settings', settings: second, revision: 'one' })).toBe(remote);
-  const restarted = reducer(edited, {
+  expect(reducer(remote, { type: 'settings', value: change })).toBe(remote);
+  const restarted = reducer(switched, {
     type: 'snapshot',
     value: { ...initial, instance: 'new-process' },
   });
   expect(restarted.acknowledged).toBeUndefined();
+  expect(reducer(restarted, { type: 'settings', value: change })).toBe(restarted);
 });
 it('orders active confirmed progress before other available campaigns', () => {
   const progress = snapshot.campaigns[0]!;
