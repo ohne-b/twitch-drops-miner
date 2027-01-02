@@ -8,6 +8,12 @@ pub(super) struct BroadcastCheck {
     game: Option<(Instant, u64)>,
 }
 
+enum BroadcastUpdate {
+    Full,
+    GameOnly,
+    Stale,
+}
+
 impl BroadcastCheck {
     fn new(channel: &Channel, at: Instant) -> Self {
         Self {
@@ -17,28 +23,36 @@ impl BroadcastCheck {
         }
     }
 
-    fn record(&mut self, channel: &Channel, source: Source, at: Instant) -> bool {
-        if at < self.at {
-            // A delayed Drops response can still supply missing eligibility or game
-            // information, but cannot contradict a newer broadcast or category.
-            if source != Source::Drops || self.broadcast_id != channel.broadcast_id {
-                return false;
-            }
-            if let Some((observed, id)) = self.game
-                && observed > at
-            {
-                return channel.game_id() == Some(id);
-            }
-        }
+    fn record(&mut self, channel: &Channel, source: Source, at: Instant) -> BroadcastUpdate {
         if self.broadcast_id != channel.broadcast_id {
-            *self = Self::new(channel, at);
-        } else {
-            self.at = self.at.max(at);
-            if let Some(id) = channel.game_id() {
-                self.game = Some((at, id));
+            if at < self.at {
+                return BroadcastUpdate::Stale;
             }
+            *self = Self::new(channel, at);
+            return BroadcastUpdate::Full;
         }
-        true
+        // A delayed Drops check can still verify the same broadcast and game.
+        if let Some((observed, id)) = self.game
+            && observed > at
+        {
+            return if source == Source::Drops && channel.game_id() == Some(id) {
+                BroadcastUpdate::Full
+            } else {
+                BroadcastUpdate::Stale
+            };
+        }
+        if let Some(id) = channel.game_id() {
+            self.game = Some((at, id));
+        }
+        if source == Source::Streamers && at < self.at {
+            return if channel.game.is_some() {
+                BroadcastUpdate::GameOnly
+            } else {
+                BroadcastUpdate::Stale
+            };
+        }
+        self.at = self.at.max(at);
+        BroadcastUpdate::Full
     }
 }
 
@@ -361,8 +375,22 @@ impl Mining {
         let key = broadcast_key(incoming);
         let saved = self.streamers.iter_mut().find(same_identity);
         if let Some(check) = self.broadcast_checks.get_mut(&key) {
-            if !check.record(incoming, source, at) {
-                return false;
+            match check.record(incoming, source, at) {
+                BroadcastUpdate::Stale => return false,
+                BroadcastUpdate::GameOnly => {
+                    // The newer direct check already settled Drops eligibility.
+                    // Keep its broadcast and update only the saved watch's game.
+                    let Some(saved) = saved.filter(|c| c.broadcast_id == incoming.broadcast_id)
+                    else {
+                        return false;
+                    };
+                    *incoming = Channel {
+                        game: incoming.game.take(),
+                        ..saved.clone()
+                    };
+                    return true;
+                }
+                BroadcastUpdate::Full => {}
             }
         } else if saved.is_some() {
             self.broadcast_checks

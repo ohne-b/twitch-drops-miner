@@ -384,6 +384,52 @@ async fn a_saved_category_change_preserves_a_manual_watch_and_its_broadcast() {
 }
 
 #[tokio::test]
+async fn missing_direct_game_keeps_the_saved_category_without_granting_drops() {
+    for saved_first in [true, false] {
+        let server = MockServer::start().await;
+        let (_dir, mut miner, _, mut pool) = miner(&server).await;
+        let settings = with_streamers(&mut miner, &pool).await;
+        miner.replace_channels(miner.channels.clone(), Instant::now(), &pool);
+        miner.event(Event::Offline(20)).await.unwrap();
+        miner.event(Event::Changed(10)).await.unwrap();
+        miner.reselect(&settings).await;
+        let earlier = miner.refresh_streamers[&10];
+        let mut changed = miner.streamers[1].clone();
+        changed.game = Some(Game::parse(&json!({"id":"2","name":"Other"})).unwrap());
+        let mut missing = changed.clone();
+        missing.game = None;
+        let saved = Job::Streamers {
+            ids: vec![10],
+            requested_at: earlier,
+            result: Ok(vec![changed]),
+        };
+        let direct = Job::Update {
+            requested_at: earlier + Duration::from_millis(1),
+            result: Ok(vec![missing]),
+        };
+        for job in if saved_first {
+            [saved, direct]
+        } else {
+            [direct, saved]
+        } {
+            miner.complete(job, &pool).await.unwrap();
+            miner.reselect(&settings).await;
+        }
+        assert!(miner.watch_source == Source::Streamers);
+        assert_eq!(miner.watch_channel(&settings).unwrap().game_id(), Some(2));
+        assert_eq!(miner.channels[0].game_id(), None);
+        assert!(miner.refresh_channels.is_empty());
+        miner.publish(&settings).await.unwrap();
+        let state = miner.app.snapshot.read().await;
+        let watched = state.channels.iter().find(|c| c.watching).unwrap();
+        assert_eq!(watched.game_id, Some(2));
+        assert!(state.current_drop.is_none());
+        drop(state);
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
 async fn missing_saved_game_does_not_override_a_directory_category_change() {
     for saved_first in [true, false] {
         for eligible in [true, false] {
