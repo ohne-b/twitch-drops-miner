@@ -32,7 +32,7 @@ use socket::SocketHub;
 
 use crate::app::{
     AppError, Application, ENGLISH,
-    api::{ChannelSelection, HistoryQuery},
+    api::{ChannelSelection, HistoryQuery, SettingsUpdate},
 };
 pub use crate::app::{Command, CommandRequest, message};
 
@@ -507,10 +507,9 @@ async fn settings(AccountApp(app): AccountApp) -> Json<SettingsView> {
 async fn update_settings(
     AccountApp(app): AccountApp,
     request: Request,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Json<SettingsUpdate>, ApiError> {
     let patch: Value = document(request).await?;
-    let settings = app.update_settings(patch).await?;
-    Ok(Json(json!({"success":true,"settings":settings})))
+    Ok(Json(app.update_settings(patch).await?))
 }
 
 async fn select_channel(

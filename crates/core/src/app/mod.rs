@@ -330,7 +330,7 @@ impl Application {
     pub(crate) async fn change_settings(
         &self,
         update: impl FnOnce(&SettingsView) -> Result<crate::config::Settings, AppError>,
-    ) -> Result<SettingsView, AppError> {
+    ) -> Result<api::SettingsUpdate, AppError> {
         let current = self.snapshot.read().await.settings.clone();
         let next = update(&current)?;
         let data = self.data.clone();
@@ -342,22 +342,31 @@ impl Application {
             .map_err(|_| AppError::Unavailable)?;
         *self.settings.write().await = next.clone();
         let mut state = self.snapshot.write().await;
+        let publication = state.next_revision();
         let previous = &state.settings.values;
         let switching = previous.mining_mode != next.mining_mode;
-        let edited = next.watchtime() && previous.streamers_to_watch != next.streamers_to_watch;
+        let edited = previous.saved_streamers() != next.saved_streamers();
+        // A saved resume is a request. Only the worker can publish an active
+        // watch, even when both saves arrive before it observes the pause.
+        if previous.mining_paused != next.mining_paused && state.login.user_id.is_some() {
+            state.mining.state = MiningState::Paused;
+        }
         if switching || edited {
             // Publish the saved mode without showing a watch from the old selection
             // while the worker is still processing the settings command.
             if switching {
+                state.mode_revision = publication;
                 state.channels.clear();
                 state.current_drop = None;
                 state.manual_mode = Default::default();
                 state.wanted_items.clear();
             } else {
                 state.channels.retain(|c| {
-                    next.streamers_to_watch
-                        .iter()
-                        .any(|s| s.id == c.id && s.login == c.login)
+                    !c.watchtime_only
+                        || next
+                            .saved_streamers()
+                            .iter()
+                            .any(|s| s.id == c.id && s.login == c.login)
                 });
             }
             if switching
@@ -370,7 +379,7 @@ impl Application {
                 state.mining = MiningStatus {
                     state: if state.login.user_id.is_none() {
                         MiningState::AccountRequired
-                    } else if next.mining_paused {
+                    } else if next.mining_paused || state.mining.state == MiningState::Paused {
                         MiningState::Paused
                     } else {
                         MiningState::Discovering
@@ -382,6 +391,12 @@ impl Application {
         state.settings.values = next;
         state.settings.revision = revision;
         state.settings.refresh_game_keys();
-        Ok(state.settings.clone())
+        // Capture this write's publication while the guard still excludes later saves.
+        Ok(api::SettingsUpdate {
+            success: true,
+            settings: state.settings.clone(),
+            instance: state.instance.clone(),
+            revision: publication,
+        })
     }
 }

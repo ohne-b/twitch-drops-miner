@@ -32,7 +32,7 @@ use crate::{
     store::{ClaimJournal, PendingClaim},
     twitch::{
         Endpoints, TwitchClient, TwitchError, TwitchHttp,
-        channels::select_channel_avoiding,
+        channels::{ChannelSources, Source},
         inventory::Inventory,
         oauth::{DeviceLogin, Session},
         playback::{POLL_INTERVAL, Playback},
@@ -107,6 +107,7 @@ struct Generation {
 
 #[derive(Default)]
 struct Resume {
+    mode: MiningMode,
     manual: Option<ManualSelection>,
     channel: Option<Channel>,
     lookup: Option<(String, u64)>,
@@ -131,12 +132,21 @@ struct Mining {
     events: mpsc::Receiver<Event>,
     campaigns: Vec<Campaign>,
     channels: Vec<Channel>,
+    streamers: Vec<Channel>,
+    refresh_streamers: HashMap<u64, Instant>,
+    streamer_reads: CancellationToken,
     channels_loaded: bool,
     mode: MiningMode,
     channel_reads: CancellationToken,
     status: InventoryStatus,
     watching: Option<u64>,
+    watch_source: Source,
+    watch_broadcast: Option<String>,
+    progress_started: Instant,
+    progress_updated: Instant,
+    poll_cancel: CancellationToken,
     paused: bool,
+    pause_revision: u64,
     watch_started: Instant,
     manual: Option<ManualSelection>,
     lookup: Option<(String, u64)>,
@@ -162,6 +172,7 @@ struct Mining {
     next_retry: Instant,
     refresh_channels: HashMap<u64, Instant>,
     channel_events: HashMap<u64, Instant>,
+    broadcast_checks: HashMap<(u64, String), channels::BroadcastCheck>,
     beacon_events: HashMap<u64, Instant>,
     viewer_events: HashMap<u64, Instant>,
     notifications: HashSet<String>,
@@ -187,6 +198,7 @@ impl Mining {
                 }
             }
         }
+        self.mode = saved.mode;
         self.manual = saved.manual;
         self.seen = saved.seen.clone();
         self.lookup = saved.lookup.clone();
@@ -204,6 +216,7 @@ impl Mining {
     fn resume(&self) -> Resume {
         let manual = self.manual;
         Resume {
+            mode: self.mode,
             user_id: Some(self.client.user_id),
             disputed_campaigns: self
                 .campaigns
@@ -246,12 +259,21 @@ impl Mining {
             events,
             campaigns: vec![],
             channels: vec![],
+            streamers: vec![],
+            refresh_streamers: HashMap::new(),
+            streamer_reads: CancellationToken::new(),
             channels_loaded: false,
-            mode: MiningMode::Drops,
+            mode: MiningMode::default(),
             channel_reads: CancellationToken::new(),
             status: InventoryStatus::default(),
             watching: None,
+            watch_source: Source::Drops,
+            watch_broadcast: None,
+            progress_started: now,
+            progress_updated: now,
+            poll_cancel: CancellationToken::new(),
             paused: false,
+            pause_revision: 0,
             watch_started: now,
             manual: None,
             lookup: None,
@@ -277,6 +299,7 @@ impl Mining {
             next_retry: now,
             refresh_channels: HashMap::new(),
             channel_events: HashMap::new(),
+            broadcast_checks: HashMap::new(),
             beacon_events: HashMap::new(),
             viewer_events: HashMap::new(),
             notifications: HashSet::new(),
@@ -321,7 +344,14 @@ impl Mining {
             let settings = self.app.settings.read().await.clone();
             // A settings write may finish before its command reaches the supervisor.
             self.sync_channel_source(&settings, pool);
+            let previous = self.watching;
             self.reselect(&settings).await;
+            if previous != self.watching
+                && self.channels.len() + self.streamers.len()
+                    > crate::twitch::channels::MAX_CHANNELS
+            {
+                self.subscribe_channels(pool);
+            }
             self.publish_and_schedule(&settings).await?;
         }
     }
@@ -333,8 +363,12 @@ impl Mining {
         }
         // Archiving and discovery can both yield to a settings save. Leave the
         // next selection to the worker loop before starting any obsolete work.
-        if Instant::now() >= self.next_retry && *self.app.settings.read().await == *settings {
-            self.schedule(settings).await;
+        if *self.app.settings.read().await == *settings {
+            if Instant::now() >= self.next_retry {
+                self.schedule(settings).await;
+            } else {
+                self.schedule_during_backoff(settings);
+            }
         }
         let app = self.app.clone();
         let current = app.settings.read().await;
@@ -356,8 +390,12 @@ impl Mining {
             self.rejected_account_ids.clear();
             self.unclaimed_inventory.clear();
             self.channels.clear();
+            self.streamers.clear();
+            self.refresh_streamers.clear();
             self.channels_loaded = false;
             self.watching = None;
+            self.watch_source = Source::Drops;
+            self.watch_broadcast = None;
             self.watch_started = Instant::now();
             self.watch_progress = None;
             self.last_progress = None;
@@ -371,6 +409,7 @@ impl Mining {
             self.claim_wait = None;
             self.refresh_channels.clear();
             self.channel_events.clear();
+            self.broadcast_checks.clear();
             self.beacon_events.clear();
             self.viewer_events.clear();
             self.status = InventoryStatus::default();

@@ -23,6 +23,7 @@ async fn save_auto_claim(mining: &Mining, enabled: bool) -> Settings {
         .change_settings(|_| Ok(settings))
         .await
         .unwrap()
+        .settings
         .values
 }
 

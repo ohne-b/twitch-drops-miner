@@ -330,6 +330,10 @@ pub struct ChannelIdentity {
 }
 
 impl ChannelIdentity {
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.id == other.id && self.login.eq_ignore_ascii_case(&other.login)
+    }
+
     pub fn parse(value: &Value) -> Result<Self, InvalidData> {
         let login = text(value, "login").or_else(|_| text(value, "name"))?;
         Ok(Self {
@@ -370,6 +374,10 @@ impl Channel {
         self.broadcast_id.is_some()
     }
 
+    pub(crate) fn game_id(&self) -> Option<u64> {
+        self.game.as_ref().map(|game| game.id)
+    }
+
     pub fn view(&self, watching: Option<u64>, campaigns: &[Campaign]) -> ChannelView {
         ChannelView {
             id: self.identity.id,
@@ -377,7 +385,7 @@ impl Channel {
             name: self.identity.name.clone(),
             avatar_url: self.avatar_url.clone(),
             game: self.game.as_ref().map(|g| g.name.clone()),
-            game_id: self.game.as_ref().map(|g| g.id),
+            game_id: self.game_id(),
             game_icon: self.game.as_ref().and_then(|game| {
                 std::iter::once(game)
                     .chain(campaigns.iter().map(|campaign| &campaign.game))
@@ -389,6 +397,7 @@ impl Channel {
             drops_enabled: self.drops_enabled,
             acl_based: self.acl_based,
             watching: watching == Some(self.identity.id),
+            watchtime_only: false,
         }
     }
 }
@@ -691,6 +700,10 @@ impl Campaign {
                 .any(|d| self.drop_eligible(d, &policy, now, before))
     }
 
+    fn special_with_acl(&self) -> bool {
+        self.game.special() && !self.allowed_channels.is_empty()
+    }
+
     pub fn channel_eligible(&self, channel: &Channel, ignore_channel_status: bool) -> bool {
         (self.allowed_channels.is_empty()
             || self
@@ -699,7 +712,7 @@ impl Campaign {
                 .any(|c| c.id == channel.identity.id))
             && (ignore_channel_status
                 || channel.game.as_ref().is_some_and(|g| g.id == self.game.id)
-                || channel.online() && self.game.special() && !self.allowed_channels.is_empty())
+                || channel.online() && self.special_with_acl())
     }
 
     pub fn can_watch(&self, channel: &Channel, settings: &Settings, now: DateTime<Utc>) -> bool {
@@ -708,7 +721,7 @@ impl Campaign {
 
     pub fn matches_channel(&self, channel: &Channel) -> bool {
         channel.online()
-            && (self.game.special() || channel.drops_enabled)
+            && (channel.drops_enabled || self.special_with_acl())
             && self.channel_eligible(channel, false)
     }
 

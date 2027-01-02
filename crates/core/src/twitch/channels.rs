@@ -260,6 +260,13 @@ impl TwitchClient {
             let responses = self.batch(queries).await?;
             for (channel, responses) in channels.iter_mut().zip(responses.chunks_exact(2)) {
                 let user = &responses[0]["data"]["user"];
+                // StreamInfo resolves a login. A reassigned login cannot supply
+                // broadcast evidence for the original directory or saved ID.
+                if number(&user["id"]) != Some(channel.identity.id) {
+                    update_stream(channel, &Value::Null);
+                    channel.drops_enabled = false;
+                    continue;
+                }
                 update_stream(channel, user);
                 channel.drops_enabled = channel.online()
                     && values(&responses[1]["data"]["channel"]["viewerDropCampaigns"])
@@ -583,38 +590,71 @@ pub fn select_channel(
     current: Option<u64>,
     manual: Option<u64>,
 ) -> Option<u64> {
-    select_channel_avoiding(channels, campaigns, settings, now, current, manual, |_| {
-        false
-    })
+    ChannelSources {
+        drops: channels,
+        streamers: channels,
+    }
+    .select(campaigns, settings, now, current, manual, |_| false)
+    .map(|(channel, _)| channel.identity.id)
 }
 
-pub(crate) fn select_channel_avoiding(
-    channels: &[Channel],
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    Drops,
+    Streamers,
+}
+
+pub(crate) struct ChannelSources<'a> {
+    pub drops: &'a [Channel],
+    pub streamers: &'a [Channel],
+}
+
+impl<'a> ChannelSources<'a> {
+    pub fn select(
+        &self,
+        campaigns: &[Campaign],
+        settings: &Settings,
+        now: DateTime<Utc>,
+        current: Option<u64>,
+        manual: Option<u64>,
+        avoided: impl Fn(u64) -> bool,
+    ) -> Option<(&'a Channel, Source)> {
+        if !settings.watchtime() {
+            if let Some(id) = manual {
+                // An offline manual selection waits for that broadcaster.
+                return self
+                    .drops
+                    .iter()
+                    .find(|c| c.identity.id == id && c.online())
+                    .map(|c| (c, Source::Drops));
+            }
+            if let Some(channel) =
+                select_drop(self.drops, campaigns, settings, now, current, &avoided)
+            {
+                return Some((channel, Source::Drops));
+            }
+        }
+        settings
+            .saved_streamers()
+            .iter()
+            .filter_map(|saved| {
+                self.streamers.iter().find(|c| {
+                    c.online() && c.identity.id == saved.id && c.identity.login == saved.login
+                })
+            })
+            .min_by_key(|channel| avoided(channel.identity.id))
+            .map(|channel| (channel, Source::Streamers))
+    }
+}
+
+fn select_drop<'a>(
+    channels: &'a [Channel],
     campaigns: &[Campaign],
     settings: &Settings,
     now: DateTime<Utc>,
     current: Option<u64>,
-    manual: Option<u64>,
     avoided: impl Fn(u64) -> bool,
-) -> Option<u64> {
-    if settings.watchtime() {
-        return settings
-            .streamers_to_watch
-            .iter()
-            .filter(|saved| {
-                channels
-                    .iter()
-                    .any(|c| c.online() && c.identity.id == saved.id)
-            })
-            .min_by_key(|saved| avoided(saved.id))
-            .map(|saved| saved.id);
-    }
-    if let Some(id) = manual {
-        return channels
-            .iter()
-            .find(|c| c.identity.id == id && c.online())
-            .map(|c| c.identity.id);
-    }
+) -> Option<&'a Channel> {
     let campaigns: Vec<_> = campaigns
         .iter()
         .filter(|c| c.can_mine(settings, now))
@@ -627,17 +667,18 @@ pub(crate) fn select_channel_avoiding(
         .filter_map(|channel| {
             let priority = channel_priority(channel, &campaigns)?;
             let id = channel.identity.id;
-            Some((
+            let rank = (
                 avoided(id),
                 priority,
                 Reverse(channel.acl_based),
                 Some(id) != current,
                 Reverse(channel.viewers),
                 id,
-            ))
+            );
+            Some((rank, channel))
         })
-        .min()
-        .map(|(_, _, _, _, _, id)| id)
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, channel)| channel)
 }
 
 #[cfg(test)]
@@ -722,6 +763,38 @@ mod tests {
             }
             assert_eq!(server.received_requests().await.unwrap().len(), 1);
         }
+    }
+
+    #[test]
+    fn watchtime_fallback_respects_drops_manual_waits_and_saved_identity() {
+        let now = Utc::now();
+        let mut channels = vec![channel(1), channel(2)];
+        let campaign = Campaign::parse(&campaign_json("rust"), &HashMap::new(), now).unwrap();
+        let mut settings = Settings {
+            games_to_watch: vec!["Rust".to_owned()],
+            streamers_to_watch: vec![channels[1].identity.clone()],
+            ..Default::default()
+        };
+        channels[1].drops_enabled = false;
+        let choose = |channels: &[Channel], settings: &Settings, manual| {
+            select_channel(
+                channels,
+                std::slice::from_ref(&campaign),
+                settings,
+                now,
+                Some(2),
+                manual,
+            )
+        };
+        assert_eq!(choose(&channels, &settings, None), Some(1));
+        channels[0].broadcast_id = None;
+        assert_eq!(choose(&channels, &settings, None), Some(2));
+        assert_eq!(choose(&channels, &settings, Some(1)), None);
+        settings.watchtime_fallback = false;
+        assert_eq!(choose(&channels, &settings, None), None);
+        settings.watchtime_fallback = true;
+        channels[1].identity.login = "reassigned".into();
+        assert_eq!(choose(&channels, &settings, None), None);
     }
 
     #[test]
@@ -953,8 +1026,10 @@ mod tests {
         let server = MockServer::start().await;
         gql_mock(&server, |q| match q["operationName"].as_str().unwrap() {
             "VideoPlayerStreamInfoOverlayChannel" => {
-                let live = q["variables"]["channel"] == "wanted";
-                json!({"data":{"user":{"stream":{"id":"stream","viewersCount":if live {1} else {10000}},"broadcastSettings":{"game":{"id":if live {"1"} else {"2"},"name":if live {"Rust"} else {"Other"}}}}}})
+                let login = q["variables"]["channel"].as_str().unwrap();
+                let live = login == "wanted";
+                let id = login.strip_prefix("unrelated").unwrap_or("999");
+                json!({"data":{"user":{"id":id,"stream":{"id":"stream","viewersCount":if live {1} else {10000}},"broadcastSettings":{"game":{"id":if live {"1"} else {"2"},"name":if live {"Rust"} else {"Other"}}}}}})
             },
             "DropsHighlightService_AvailableDrops" => json!({"data":{"channel":{"viewerDropCampaigns":[{"id":"one"}]}}}),
             other => panic!("unexpected operation {other}"),
@@ -1218,8 +1293,10 @@ mod tests {
         let server = MockServer::start().await;
         gql_mock(&server, |q| match q["operationName"].as_str().unwrap() {
             "VideoPlayerStreamInfoOverlayChannel" => {
-                let event = q["variables"]["channel"] == "event";
-                json!({"data":{"user":{"stream":{"id":"live","viewersCount":if event {1} else {10000}},"broadcastSettings":{"game":{"id":if event {"2"} else {"1"},"name":if event {"Event game"} else {"Rust"}}}}}})
+                let login = q["variables"]["channel"].as_str().unwrap();
+                let event = login == "event";
+                let id = login.strip_prefix("ordinary").unwrap_or("999");
+                json!({"data":{"user":{"id":id,"stream":{"id":"live","viewersCount":if event {1} else {10000}},"broadcastSettings":{"game":{"id":if event {"2"} else {"1"},"name":if event {"Event game"} else {"Rust"}}}}}})
             },
             "DropsHighlightService_AvailableDrops" => json!({"data":{"channel":{"viewerDropCampaigns":[{"id":"ordinary"},{"id":"event"}]}}}),
             other => panic!("unexpected operation {other}"),
@@ -1579,9 +1656,10 @@ mod tests {
             _=>panic!("unexpected query"),
         }).await;
         let client = TwitchClient::new(Arc::new(http(&server)), &session());
-        let mut channels = vec![channel(10)];
+        let mut channels = vec![channel(10), channel(11)];
         channels[0].beacon_url = Some(Url::parse("https://spade.twitch.tv/old").unwrap());
         client.update_channels(&mut channels).await.unwrap();
+        assert!(!channels[1].online() && !channels[1].drops_enabled);
         assert_eq!(channels[0].broadcast_id.as_deref(), Some("456"));
         assert!(channels[0].beacon_url.is_none());
         assert!(channels[0].viewers.is_none());

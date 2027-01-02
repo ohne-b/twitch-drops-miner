@@ -84,6 +84,7 @@ export interface Channel {
   drops_enabled: boolean;
   acl_based: boolean;
   watching: boolean;
+  watchtime_only?: boolean;
 }
 export interface Filters {
   game_name_search: string[];
@@ -97,6 +98,7 @@ export interface Settings {
   revision?: string;
   games_to_watch: string[];
   mining_mode: 'drops' | 'watchtime';
+  watchtime_fallback: boolean;
   streamers_to_watch: Streamer[];
   mining_paused: boolean;
   auto_claim_drops: boolean;
@@ -203,6 +205,7 @@ export interface InventoryRefresh {
 export interface Snapshot {
   account_id?: string;
   mining?: {
+    watchtime?: boolean;
     state:
       | 'unknown'
       | 'account_required'
@@ -224,6 +227,7 @@ export interface Snapshot {
   protocol: number;
   instance: string;
   revision: number;
+  mode_revision?: number;
   history_revision: number;
   history_clear_revision: number;
   activity: ActivityEvent[];
@@ -346,6 +350,8 @@ export interface ActivityEvent {
   count: number;
   recovered: boolean;
 }
+export type SettingsUpdate = Pick<Snapshot, 'settings' | 'instance' | 'revision'>;
+
 export interface StatePatch {
   account_id?: string;
   protocol: number;

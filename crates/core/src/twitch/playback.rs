@@ -38,7 +38,7 @@ impl Playback {
     pub fn matches(&self, channel: &Channel) -> bool {
         self.channel == channel.identity.id
             && channel.broadcast_id.as_ref() == Some(&self.broadcast)
-            && self.login == channel.identity.login
+            && self.login.eq_ignore_ascii_case(&channel.identity.login)
     }
 
     pub fn retain_checks(&mut self, other: &Self) {

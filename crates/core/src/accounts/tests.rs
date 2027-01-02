@@ -309,7 +309,7 @@ async fn copying_preferences_preserves_target_pause_display_connection_and_claim
     let second = manager.account(&id).await.unwrap();
     second
         .update_settings(json!({
-            "mining_paused":true, "mining_mode":"watchtime",
+            "mining_paused":true, "mining_mode":"watchtime", "watchtime_fallback":false,
             "streamers_to_watch":[{"id":93,"login":"harbor","name":"Harbor"}],
             "reward_target":{"campaign_id":"two","drop_id":"second"}
         }))
@@ -328,6 +328,7 @@ async fn copying_preferences_preserves_target_pause_display_connection_and_claim
     assert_eq!(settings.games_to_watch, ["Rust"]);
     assert!(settings.mining_paused && settings.auto_claim_drops);
     assert!(settings.watchtime());
+    assert!(!settings.watchtime_fallback);
     assert_eq!(settings.streamers_to_watch[0].id, 93);
     assert!(!manager.primary.settings.read().await.watchtime());
     assert!(

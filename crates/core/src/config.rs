@@ -123,10 +123,14 @@ pub struct Settings {
     /// even when the worker only observes the final Drops settings.
     #[serde(skip)]
     pub(crate) mode_revision: u64,
+    pub watchtime_fallback: bool,
     pub streamers_to_watch: Vec<ChannelIdentity>,
     pub games_to_watch: Vec<String>,
     pub game_metadata: Vec<GameMetadata>,
     pub mining_paused: bool,
+    /// A quick pause and resume can reach the worker as a single settings update.
+    #[serde(skip)]
+    pub(crate) pause_revision: u64,
     pub auto_claim_drops: bool,
     pub skip_insufficient_time: bool,
     pub show_progress_percentage: bool,
@@ -149,12 +153,14 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            mining_mode: MiningMode::Drops,
+            mining_mode: MiningMode::default(),
             mode_revision: 0,
+            watchtime_fallback: true,
             streamers_to_watch: vec![],
             games_to_watch: vec![],
             game_metadata: vec![],
             mining_paused: false,
+            pause_revision: 0,
             auto_claim_drops: true,
             skip_insufficient_time: false,
             show_progress_percentage: false,
@@ -188,11 +194,24 @@ impl Settings {
         self.mining_mode == MiningMode::Watchtime
     }
 
+    /// Saved streamers available to the current mining mode.
+    pub fn saved_streamers(&self) -> &[ChannelIdentity] {
+        if self.watchtime() || self.watchtime_fallback {
+            &self.streamers_to_watch
+        } else {
+            &[]
+        }
+    }
+
     pub(crate) fn has_mining_selection(&self) -> bool {
         !self.games_to_watch.is_empty() || self.auto_mine_badges || self.auto_mine_emotes
     }
 
-    pub fn from_saved(value: Value) -> Result<Self, InvalidSettings> {
+    pub fn from_saved(mut value: Value) -> Result<Self, InvalidSettings> {
+        // Early builds stored the fallback as a separate mode.
+        if value["mining_mode"] == "hybrid" {
+            value["mining_mode"] = "drops".into();
+        }
         let mut result: Self = serde_json::from_value(value).map_err(|_| InvalidSettings)?;
         result.connection_quality = result.connection_quality.clamp(1, 6);
         result.normalize()?;
@@ -286,6 +305,9 @@ impl Settings {
         result.mode_revision = self
             .mode_revision
             .wrapping_add(u64::from(result.mining_mode != self.mining_mode));
+        result.pause_revision = self
+            .pause_revision
+            .wrapping_add(u64::from(result.mining_paused != self.mining_paused));
         Ok(result)
     }
 
@@ -327,8 +349,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn watchtime_defaults_to_drops_and_preserves_independent_saved_orders() {
+    fn drops_defaults_to_watchtime_fallback_and_preserves_both_saved_orders() {
         let old = Settings::from_saved(json!({"games_to_watch":["Rust","Other"]})).unwrap();
+        assert_eq!(Settings::default().mining_mode, MiningMode::Drops);
         assert_eq!(old.mining_mode, MiningMode::Drops);
         assert!(old.streamers_to_watch.is_empty());
         let next = old
@@ -344,6 +367,34 @@ mod tests {
         let back = saved.patched(&json!({"mining_mode":"drops"})).unwrap();
         assert_eq!(back.streamers_to_watch, saved.streamers_to_watch);
         assert_eq!(back.games_to_watch, old.games_to_watch);
+        let back = Settings::from_saved(serde_json::to_value(back).unwrap()).unwrap();
+        assert_eq!(back.mining_mode, MiningMode::Drops);
+        assert_eq!(back.saved_streamers(), saved.saved_streamers());
+
+        let off = back.patched(&json!({"watchtime_fallback":false})).unwrap();
+        assert_eq!(off.mode_revision, back.mode_revision);
+        let off = Settings::from_saved(serde_json::to_value(off).unwrap()).unwrap();
+        assert!(off.saved_streamers().is_empty());
+        assert_eq!(off.streamers_to_watch, saved.streamers_to_watch);
+        let watching = off.patched(&json!({"mining_mode":"watchtime"})).unwrap();
+        assert_eq!(watching.saved_streamers(), saved.saved_streamers());
+        let again = watching.patched(&json!({"mining_mode":"drops"})).unwrap();
+        assert!(again.saved_streamers().is_empty());
+        assert_eq!(again.games_to_watch, old.games_to_watch);
+    }
+
+    #[test]
+    fn only_saved_settings_accept_the_early_hybrid_mode() {
+        let settings = Settings::from_saved(json!({"mining_mode":"hybrid"})).unwrap();
+        let data = serde_json::to_value(&settings).unwrap();
+        assert_eq!(data["mining_mode"], "drops");
+        assert_eq!(data["watchtime_fallback"], true);
+        assert!(settings.patched(&json!({"mining_mode":"hybrid"})).is_err());
+        assert!(
+            settings
+                .patched(&json!({"watchtime_fallback":"false"}))
+                .is_err()
+        );
     }
 
     #[test]
@@ -463,7 +514,11 @@ mod tests {
         assert!(!original.mining_paused);
         let paused = original.patched(&json!({"mining_paused":true})).unwrap();
         let updated = paused.patched(&json!({"connection_quality":4})).unwrap();
-        let restored = Settings::from_saved(serde_json::to_value(updated).unwrap()).unwrap();
+        assert_eq!(updated.pause_revision, 1);
+        let saved = serde_json::to_value(updated).unwrap();
+        assert!(saved.get("pause_revision").is_none());
+        let restored = Settings::from_saved(saved).unwrap();
+        assert_eq!(restored.pause_revision, 0);
         assert!(restored.mining_paused);
         assert_eq!(restored.games_to_watch, original.games_to_watch);
         assert!(

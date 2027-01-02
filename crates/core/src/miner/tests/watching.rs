@@ -52,6 +52,95 @@ async fn countdown_only_runs_for_known_eligible_automatic_progress() {
 }
 
 #[tokio::test]
+async fn quick_resume_waits_for_a_matching_worker_publication() {
+    use crate::{app::projection::StatePatch, dto::MiningState};
+
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let original = select(&mut miner).await;
+    let app = miner.app.clone();
+    app.snapshot.write().await.login.user_id = Some(42);
+    app.change_settings(|_| Ok(original.clone())).await.unwrap();
+    let id = miner.campaigns[0].drops[0].id.clone();
+    miner.confirm(&id, 13, &original);
+    miner.publish(&original).await.unwrap();
+    let before = app.snapshot.read().await.clone();
+    assert_eq!(before.mining.state, MiningState::Watching);
+
+    // Both durable writes can publish before the worker sees either command.
+    for paused in [true, false] {
+        let update = app
+            .change_settings(|current| {
+                Ok(current
+                    .values
+                    .patched(&json!({"mining_paused":paused}))
+                    .unwrap())
+            })
+            .await
+            .unwrap();
+        let state = app.snapshot.read().await;
+        assert_eq!(state.revision, update.revision);
+        assert_eq!(state.settings.values.mining_paused, paused);
+    }
+    let current = app.settings.read().await.clone();
+    let pending = app.snapshot.read().await.clone();
+    assert_eq!(pending.mining.state, MiningState::Paused);
+    let patch = StatePatch::between(&before, &pending);
+    assert_eq!(patch.changes.mining.unwrap().state, MiningState::Paused);
+    assert_eq!(pending.current_drop, before.current_drop);
+
+    // Neither an old projection nor inventory reading the new settings before
+    // reselection can confirm a resumed watch.
+    miner.publish(&original).await.unwrap();
+    assert_eq!(app.snapshot.read().await.mining.state, MiningState::Paused);
+    miner.publish(&current).await.unwrap();
+    assert_eq!(app.snapshot.read().await.mining.state, MiningState::Paused);
+    miner.publish = false;
+    miner.reselect(&current).await;
+    assert!(miner.publish);
+    miner.publish(&current).await.unwrap();
+    let resumed = app.snapshot.read().await;
+    assert_eq!(resumed.mining.state, MiningState::Watching);
+    assert!(resumed.current_drop.as_ref().unwrap().countdown_running);
+    drop(resumed);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn coalesced_pause_and_resume_fence_old_watch_work_before_reselection() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let original = select(&mut miner).await;
+    let id = miner.campaigns[0].drops[0].id.clone();
+    miner.confirm(&id, 13, &original);
+    let requested_at = Instant::now();
+    let paused = original.patched(&json!({"mining_paused":true})).unwrap();
+    let resumed = paused.patched(&json!({"mining_paused":false})).unwrap();
+    *miner.app.settings.write().await = resumed.clone();
+
+    // Completion can win the worker select before its settings notification.
+    miner
+        .complete(
+            Job::Watch {
+                channel: Box::new(miner.channels[0].clone()),
+                result: Ok(true),
+                requested_at,
+                at: Instant::now(),
+            },
+            &pool,
+        )
+        .await
+        .unwrap();
+    assert!(miner.poll_at.is_none());
+    miner.apply_poll(10, requested_at, Some(&(id, 29)), &resumed, Instant::now());
+    assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 13);
+    miner.publish = true;
+    miner.publish_and_schedule(&original).await.unwrap();
+    assert!(miner.jobs.is_empty());
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn pause_stops_automatic_and_manual_watches_and_fences_late_results() {
     for manual in [false, true] {
         let server = MockServer::start().await;
@@ -306,8 +395,7 @@ async fn only_selected_games_send_beacons_and_inventory_io_does_not_block_watch_
     pool.close().await;
 }
 
-#[tokio::test]
-async fn failed_cached_beacon_is_rediscovered_and_late_metadata_cannot_restore_it() {
+async fn server_with_expired_beacon() -> MockServer {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/streamer"))
@@ -326,6 +414,131 @@ async fn failed_cached_beacon_is_rediscovered_and_late_metadata_cannot_restore_i
             .mount(&server)
             .await;
     }
+    server
+}
+
+#[tokio::test]
+async fn failed_beacon_is_rediscovered_after_switching_roles_and_back() {
+    for drops_first in [false, true] {
+        let server = server_with_expired_beacon().await;
+        let (_dir, mut miner, _, mut pool) = miner(&server).await;
+        let settings = fallback::with_streamers(&mut miner, &pool).await;
+        miner.event(Event::Offline(20)).await.unwrap();
+        miner.channels[0].drops_enabled = drops_first;
+        miner.reselect(&settings).await;
+        let origin = miner.watch_source;
+        let cached = match origin {
+            Source::Drops => &mut miner.channels[0],
+            Source::Streamers => &mut miner.streamers[1],
+        };
+        cached.beacon_url = Some(format!("{}/old-track", server.uri()).parse().unwrap());
+        miner.schedule(&settings).await;
+        assert!(miner.busy.contains(&JobKind::Watch));
+
+        // The same broadcast switches roles before the failed POST completes.
+        miner.channels[0].drops_enabled = !drops_first;
+        miner.reselect(&settings).await;
+        assert!(miner.watch_source != origin);
+        finish_job(&mut miner, &pool).await;
+        assert_eq!(miner.watch_failures, 1);
+        miner.channels[0].drops_enabled = drops_first;
+        miner.reselect(&settings).await;
+        assert!(miner.watch_source == origin);
+        let mut retry = miner.watch_channel(&settings).unwrap().clone();
+        assert!(retry.beacon_url.is_none(), "drops_first={drops_first}");
+        let requested_at = Instant::now();
+        assert_eq!(
+            miner.client.send_watch(&mut retry, Utc::now()).await,
+            Ok(true)
+        );
+        assert!(miner.accept_beacon(retry, requested_at, Instant::now()));
+        for row in [&miner.channels[0], &miner.streamers[1]] {
+            assert_eq!(row.beacon_url.as_ref().unwrap().path(), "/new-track");
+        }
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
+async fn newly_enabled_fallback_keeps_the_latest_beacon_after_delayed_discovery() {
+    for acknowledged in [false, true] {
+        let server = MockServer::start().await;
+        let (_dir, mut miner, intent, mut pool) = miner(&server).await;
+        let mut settings = Settings {
+            games_to_watch: vec!["Rust".into()],
+            streamers_to_watch: vec![miner.channels[0].identity.clone()],
+            watchtime_fallback: false,
+            ..Settings::default()
+        };
+        watchtime::save(&mut miner, &intent, &pool, &settings).await;
+        settings.watchtime_fallback = true;
+        watchtime::save(&mut miner, &intent, &pool, &settings).await;
+        assert!(!miner.streamers[0].online());
+
+        let url: url::Url = format!("{}/track", server.uri()).parse().unwrap();
+        miner.channels[0].beacon_url = (!acknowledged).then_some(url.clone());
+        let started = Instant::now();
+        let mut directory = miner.channels[0].clone();
+        directory.drops_enabled = false;
+        let mut watch = miner.channels[0].clone();
+        let expected = acknowledged.then_some(url);
+        watch.beacon_url = expected.clone();
+        assert!(miner.accept_beacon(watch, Instant::now(), Instant::now()));
+
+        miner.replace_channels(vec![directory], started, &pool);
+        miner.reselect(&settings).await;
+        assert!(miner.watch_source == Source::Streamers);
+        assert_eq!(miner.channels[0].beacon_url, expected);
+        assert_eq!(miner.streamers[0].beacon_url, expected);
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
+async fn discovery_reuses_a_saved_beacon_only_for_the_same_broadcast() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = fallback::with_streamers(&mut miner, &pool).await;
+    miner.event(Event::Offline(20)).await.unwrap();
+    let mut directory = miner.channels[0].clone();
+    miner.replace_channels(vec![], Instant::now(), &pool);
+    miner.reselect(&settings).await;
+    assert!(miner.watch_source == Source::Streamers);
+    let mut watch = miner.watch_channel(&settings).unwrap().clone();
+    watch.beacon_url = Some(format!("{}/track", server.uri()).parse().unwrap());
+    assert!(miner.accept_beacon(watch, Instant::now(), Instant::now()));
+
+    miner.replace_channels(vec![directory.clone()], Instant::now(), &pool);
+    miner.reselect(&settings).await;
+    assert!(miner.watch_source == Source::Drops);
+    assert!(miner.channels[0].beacon_url.is_some());
+    directory.broadcast_id = Some("replacement".into());
+    miner.replace_channels(vec![directory], Instant::now(), &pool);
+    assert!(miner.channels[0].beacon_url.is_none());
+    assert!(miner.streamers[1].beacon_url.is_none());
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn beacon_updates_require_both_the_broadcaster_and_broadcast_to_match() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = fallback::with_streamers(&mut miner, &pool).await;
+    let mut watch = miner.watch_channel(&settings).unwrap().clone();
+    miner.streamers[0]
+        .broadcast_id
+        .clone_from(&watch.broadcast_id);
+    miner.streamers[1].broadcast_id = Some("replacement".into());
+    watch.beacon_url = Some(format!("{}/track", server.uri()).parse().unwrap());
+    assert!(miner.accept_beacon(watch, Instant::now(), Instant::now()));
+    assert!(miner.channels[0].beacon_url.is_some());
+    assert!(miner.streamers.iter().all(|row| row.beacon_url.is_none()));
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn failed_cached_beacon_is_rediscovered_and_late_metadata_cannot_restore_it() {
+    let server = server_with_expired_beacon().await;
     let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
     miner.channels[0].beacon_url = Some(format!("{}/old-track", server.uri()).parse().unwrap());
     let stale_channels = miner.channels.clone();

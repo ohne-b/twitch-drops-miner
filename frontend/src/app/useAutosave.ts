@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ApiError, request } from '../shared/lib/api';
-import type { Filters, Settings } from '../shared/lib/types';
+import type { Filters, Settings, SettingsUpdate, Snapshot } from '../shared/lib/types';
 
 export type Changes = Partial<
   Omit<Settings, 'revision' | 'games_available' | 'game_keys' | 'inventory_filters'>
@@ -51,13 +51,25 @@ function readReloadDraft(key: string): { changes: Changes; revision?: string } |
   }
 }
 
-function createDraft(key: string, settings?: Settings) {
+// Only retain settings in the account draft, never the rest of the snapshot.
+// An acknowledgement can outlive the provider that submitted the write.
+export function latestSettings(published: SettingsUpdate, saved?: SettingsUpdate): SettingsUpdate {
+  const { instance, revision, settings } = published;
+  return saved?.instance === instance &&
+    Number.isSafeInteger(saved.revision) &&
+    saved.revision > revision
+    ? saved
+    : { instance, revision, settings };
+}
+
+function createDraft(key: string) {
   const restored = readReloadDraft(key);
   const record = {
     invalidated: false,
     queued: { current: restored?.changes ?? ({} as Changes) },
-    baseline: { current: (restored ?? settings) as { revision?: string } | undefined },
-    latest: { current: settings },
+    baseline: { current: restored as { revision?: string } | null },
+    latest: { current: undefined as SettingsUpdate | undefined },
+    resume: undefined as Pick<SettingsUpdate, 'instance' | 'revision'> | undefined,
     sending: { current: false },
     restored: !!restored,
     error: restored ? 'settings_restored' : '',
@@ -115,21 +127,31 @@ export const hasUnsavedDrafts = () =>
   );
 
 export function useAutosave(
-  settings: Settings | undefined,
+  published: Snapshot | null,
   connected: boolean,
-  saved: (settings: Settings, previousRevision: string | undefined) => void,
   scopedRequest: typeof request = request,
   accountId?: string,
 ) {
   const key = accountId ? `${reloadKey}.${accountId}` : reloadKey;
   const [record] = useState(() => {
-    if (!accountId) return createDraft(key, settings);
-    if (!drafts.has(accountId)) drafts.set(accountId, createDraft(key, settings));
+    if (!accountId) return createDraft(key);
+    if (!drafts.has(accountId)) drafts.set(accountId, createDraft(key));
     return drafts.get(accountId)!;
   });
   useSyncExternalStore(record.subscribe, record.snapshot, record.snapshot);
   const { latest, queued, baseline, sending, restored } = record;
-  if (settings) latest.current = settings;
+  if (published) latest.current = latestSettings(published, latest.current);
+  const settings = published && latest.current?.settings;
+  // Pause takes effect on acknowledgement. Even a quick pause/resume on a
+  // delayed feed must wait for the worker before the countdown can run again.
+  const resuming = !!(
+    published &&
+    !settings?.mining_paused &&
+    (published.settings.mining_paused ||
+      published.mining?.state === 'paused' ||
+      (record.resume?.instance === published.instance &&
+        record.resume.revision > published.revision))
+  );
   const changes = queued.current;
   const busy = sending.current;
   const error = record.error;
@@ -153,9 +175,9 @@ export function useAutosave(
     key: K,
     value: Settings[K] | ((current: Settings[K]) => Settings[K]),
   ) {
-    if (!Object.keys(queued.current).length) baseline.current = latest.current;
     if (!latest.current) return;
-    const current = mergeDraft(latest.current, queued.current);
+    if (!Object.keys(queued.current).length) baseline.current = latest.current.settings;
+    const current = mergeDraft(latest.current.settings, queued.current);
     let next = typeof value === 'function' ? value(current[key]) : value;
     if ((nested as readonly string[]).includes(key)) {
       next = {
@@ -197,12 +219,15 @@ export function useAutosave(
     try {
       const base = refresh
         ? await scopedRequest<Settings>('/api/settings')
-        : (baseline.current ?? latest.current);
-      const result = await scopedRequest<{ settings: Settings }>('/api/settings', {
+        : (baseline.current ?? latest.current.settings);
+      const result = await scopedRequest<SettingsUpdate>('/api/settings', {
         ...sent,
         revision: base.revision,
       });
-      saved(result.settings, base.revision);
+      if (sent.mining_paused === false) {
+        record.resume = { instance: result.instance, revision: result.revision };
+      }
+      latest.current = latestSettings(latest.current, result);
       baseline.current = result.settings;
       // Edits made while this request was in flight belong to the next save.
       queued.current = remainingChanges(queued.current, sent);
@@ -245,6 +270,8 @@ export function useAutosave(
   );
   return {
     draft: settings ? mergeDraft(settings, changes) : undefined,
+    paused: !!settings?.mining_paused || resuming,
+    resuming,
     change,
     busy,
     pending,

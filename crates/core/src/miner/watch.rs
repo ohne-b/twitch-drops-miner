@@ -41,22 +41,20 @@ impl Mining {
         let now = Instant::now();
         self.avoided.insert(channel, now + FAILED_CHANNEL_COOLDOWN);
         // Even a sole eligible stream gets a fresh beacon address.
-        if let Some(current) = self.channels.iter_mut().find(|c| c.identity.id == channel) {
-            current.beacon_url = None;
-            self.beacon_events.insert(channel, now);
-        }
+        self.set_beacon_url(channel, None, now);
+    }
+
+    pub(super) fn watch_paused(&self, settings: &Settings) -> bool {
+        settings.mining_paused || self.pause_revision != settings.pause_revision
     }
 
     pub(super) fn watch_channel(&self, settings: &Settings) -> Option<&Channel> {
-        if settings.mining_paused || self.claim_wait.is_some() {
+        if self.watch_paused(settings) || self.claim_wait.is_some() {
             return None;
         }
-        let channel = self
-            .channels
-            .iter()
-            .find(|c| Some(c.identity.id) == self.watching && c.online())?;
-        let eligible = if settings.watchtime() {
-            settings.streamers_to_watch.iter().any(|saved| {
+        let channel = self.watched_channel().filter(|channel| channel.online())?;
+        let eligible = if self.watch_source == Source::Streamers {
+            settings.saved_streamers().iter().any(|saved| {
                 saved.id == channel.identity.id && saved.login == channel.identity.login
             })
         } else if let Some(manual) = self.manual {
@@ -132,57 +130,64 @@ impl Mining {
                     self.notifications.insert(id);
                 }
             }
-            Event::Offline(id) => {
-                self.channel_events.insert(id, Instant::now());
-                self.beacon_events.insert(id, Instant::now());
-                if let Some(channel) = self.channels.iter_mut().find(|c| c.identity.id == id) {
-                    channel.broadcast_id = None;
-                    channel.game = None;
-                    channel.viewers = None;
-                    channel.drops_enabled = false;
-                    channel.beacon_url = None;
-                    self.publish = true;
+            Event::Offline(id) | Event::Changed(id) | Event::StreamUp(id) => {
+                let now = Instant::now();
+                self.channel_events.insert(id, now);
+                if !matches!(event, Event::Changed(_)) {
+                    self.beacon_events.insert(id, now);
                 }
-                self.refresh_channels.remove(&id);
-            }
-            Event::Changed(id) | Event::StreamUp(id) => {
-                self.channel_events.insert(id, Instant::now());
-                if let Some(channel) = self.channels.iter_mut().find(|c| c.identity.id == id) {
-                    // A title or category edit cannot invalidate a live Watchtime
-                    // broadcast. A new stream still needs its own broadcast ID.
-                    if self.mode == MiningMode::Drops || matches!(event, Event::StreamUp(_)) {
-                        self.beacon_events.insert(id, Instant::now());
+                for (channels, refresh, saved) in [
+                    (&mut self.channels, &mut self.refresh_channels, false),
+                    (&mut self.streamers, &mut self.refresh_streamers, true),
+                ] {
+                    let Some(channel) = channels.iter_mut().find(|c| c.identity.id == id) else {
+                        continue;
+                    };
+                    // A category edit needs fresh Drops eligibility but does not end
+                    // a saved broadcast. A new stream always needs a new identity.
+                    if !saved || !matches!(event, Event::Changed(_)) {
                         channel.broadcast_id = None;
                         channel.drops_enabled = false;
                         channel.beacon_url = None;
+                        channel.game = None;
                     }
-                    channel.game = None;
                     self.publish = true;
-                    self.refresh_channels
-                        .insert(id, Instant::now() + CHANNEL_DELAY);
+                    if matches!(event, Event::Offline(_)) {
+                        channel.viewers = None;
+                        refresh.remove(&id);
+                    } else {
+                        refresh.insert(id, now + CHANNEL_DELAY);
+                    }
                 }
             }
             Event::Viewers { id, count } => {
-                self.viewer_events.insert(id, Instant::now());
-                if let Some(channel) = self.channels.iter_mut().find(|c| c.identity.id == id) {
-                    if channel.online() {
-                        channel.viewers = Some(count);
-                        if let Some(channel) = self
-                            .app
-                            .snapshot
-                            .write()
-                            .await
-                            .channels
-                            .iter_mut()
-                            .find(|c| c.id == id)
-                        {
+                let now = Instant::now();
+                self.viewer_events.insert(id, now);
+                let mut live = false;
+                for (channels, refresh) in [
+                    (&mut self.channels, &mut self.refresh_channels),
+                    (&mut self.streamers, &mut self.refresh_streamers),
+                ] {
+                    if let Some(channel) = channels.iter_mut().find(|c| c.identity.id == id) {
+                        if channel.online() {
                             channel.viewers = Some(count);
+                            live = true;
+                        } else {
+                            refresh.entry(id).or_insert(now + CHANNEL_DELAY);
                         }
-                    } else {
-                        self.refresh_channels
-                            .entry(id)
-                            .or_insert(Instant::now() + CHANNEL_DELAY);
                     }
+                }
+                if live
+                    && let Some(channel) = self
+                        .app
+                        .snapshot
+                        .write()
+                        .await
+                        .channels
+                        .iter_mut()
+                        .find(|c| c.id == id)
+                {
+                    channel.viewers = Some(count);
                 }
             }
         }
@@ -190,9 +195,11 @@ impl Mining {
     }
 
     pub(super) fn confirm(&mut self, id: &str, minutes: u32, settings: &Settings) -> bool {
-        let eligible = self
+        // A successor can finish before its prerequisite claim arrives. Match
+        // the watch before completion removes the reward from consideration.
+        let matched_watch = self
             .watching
-            .is_some_and(|channel| self.progress_eligible(id, channel, settings));
+            .is_some_and(|channel| self.matching_drop(id, channel, settings).is_some());
         let truncated = self.discovery_may_be_truncated();
         if let Some((campaign, index)) = self
             .campaigns
@@ -206,8 +213,12 @@ impl Mining {
                 (stalled || settings.skip_insufficient_time) && !campaign.can_mine(settings, now);
             let drop = &mut campaign.drops[index];
             // Delayed progress cannot undo confirmed completion or restore an old card.
-            let previous_report = drop.reported_minutes.unwrap_or(drop.confirmed_minutes);
-            if minutes < previous_report.max(drop.confirmed_minutes) {
+            let minutes = minutes.min(drop.required_minutes);
+            let previous_report = drop
+                .reported_minutes
+                .unwrap_or_default()
+                .max(drop.confirmed_minutes);
+            if minutes < previous_report {
                 return false;
             }
             let advanced = minutes > previous_report;
@@ -215,7 +226,7 @@ impl Mining {
             if !drop.progress_disputed {
                 drop.confirm(minutes, now);
             }
-            drop.reported_minutes = (!drop.claimed).then_some(minutes.min(drop.required_minutes));
+            drop.reported_minutes = (!drop.claimed).then_some(minutes);
             drop.estimated_minutes = 0;
             let disputed = drop.progress_disputed;
             let completed = !drop.claimed
@@ -234,23 +245,24 @@ impl Mining {
                 .watching
                 .and_then(|channel| self.reported_drop(id, channel, settings));
             let blocked = reported.is_some_and(|(c, d)| !c.prerequisites_met(d));
-            let predecessor = self.last_progress.as_ref().is_some_and(|(current, _)| {
-                self.watching
-                    .and_then(|channel| self.reported_drop(current, channel, settings))
-                    .is_some_and(|(c, d)| c.is_prerequisite(id, d))
-            });
-            // PubSub has no channel/request ordering; a predecessor cannot displace
-            // the successor already reported for this watch. Still retain its minutes.
-            if !predecessor
-                && (reported.is_some() && (advanced || self.last_progress.is_none())
-                    || completed
-                        && eligible
-                        && self
-                            .last_progress
-                            .as_ref()
-                            .is_none_or(|(previous, _)| previous == id))
-            {
-                self.last_progress = Some((id.to_owned(), Instant::now()));
+            let new_report = reported.is_some() && (advanced || self.last_progress.is_none());
+            let completed_here = completed && matched_watch;
+            // A parallel reward can finish without replacing the displayed reward
+            // or postponing its next poll. Older replies are still obsolete.
+            if new_report || completed_here {
+                self.progress_updated = Instant::now();
+                let keep_current = self.last_progress.as_ref().is_some_and(|(current, _)| {
+                    if completed_here {
+                        return current != id;
+                    }
+                    // A late predecessor report cannot displace its successor.
+                    self.watching
+                        .and_then(|channel| self.reported_drop(current, channel, settings))
+                        .is_some_and(|(c, d)| c.is_prerequisite(id, d))
+                });
+                if !keep_current {
+                    self.last_progress = Some((id.to_owned(), self.progress_updated));
+                }
             }
             if completed || blocked || disputed {
                 self.request_progress_refresh();
@@ -291,8 +303,19 @@ impl Mining {
         channel: u64,
         settings: &Settings,
     ) -> Option<(&Campaign, &Drop)> {
+        // Actual successor progress can precede local prerequisite claim evidence.
+        self.matching_drop(id, channel, settings)
+            .filter(|(c, d)| d.confirmed_minutes > 0 || c.prerequisites_met(d))
+    }
+
+    fn matching_drop(
+        &self,
+        id: &str,
+        channel: u64,
+        settings: &Settings,
+    ) -> Option<(&Campaign, &Drop)> {
         let now = Utc::now();
-        if settings.watchtime() {
+        if settings.watchtime() || self.watch_source == Source::Streamers {
             return None;
         }
         let channel = self.channels.iter().find(|c| c.identity.id == channel)?;
@@ -312,8 +335,6 @@ impl Mining {
                                 c.prerequisites_met(d)
                             } else {
                                 c.mining_policy(settings, now).mineable.contains(id)
-                            // Actual successor progress can precede local prerequisite claim evidence.
-                            && (c.prerequisites_met(d) || d.confirmed_minutes > 0)
                             }
                     })
                     .map(|d| (c, d))
@@ -322,21 +343,10 @@ impl Mining {
 
     pub(super) async fn reselect(&mut self, settings: &Settings) {
         let now = Utc::now();
-        if self.playback.as_ref().is_some_and(|state| {
-            self.channels
-                .iter()
-                .find(|c| Some(c.identity.id) == self.watching)
-                .is_none_or(|c| !state.matches(c))
-        }) {
-            if let Some(cancel) = &self.playback_cancel {
-                cancel.cancel();
-            }
-            self.playback = None;
-            self.next_playback = Instant::now();
-        }
-        if self.paused != settings.mining_paused {
-            self.paused = settings.mining_paused;
+        if self.paused != settings.mining_paused || self.pause_revision != settings.pause_revision {
+            self.pause_revision = settings.pause_revision;
             self.cancel_watch();
+            self.cancel_poll();
             // Fence completed requests from before this pause/resume transition.
             self.watch_started = Instant::now();
             self.watch_progress = None;
@@ -349,6 +359,9 @@ impl Mining {
             self.next_watch = Instant::now();
             self.next_playback = Instant::now();
             self.publish = true;
+        }
+        if self.paused != settings.mining_paused {
+            self.paused = settings.mining_paused;
             let key = if self.paused {
                 "status.paused"
             } else {
@@ -364,15 +377,13 @@ impl Mining {
             self.manual = None;
             self.publish = true;
         }
-        if settings.watchtime() {
-            // Claims are still durable, but a Drops successor never gates Watchtime.
-            self.claim_wait = None;
-            self.poll_at = None;
-        }
         let checked_at = Instant::now();
         self.avoided.retain(|_, until| checked_at < *until);
-        let next = select_channel_avoiding(
-            &self.channels,
+        let selection = ChannelSources {
+            drops: &self.channels,
+            streamers: &self.streamers,
+        }
+        .select(
             &self.campaigns,
             settings,
             now,
@@ -380,20 +391,38 @@ impl Mining {
             self.manual.map(|manual| manual.channel),
             |id| self.avoided.contains_key(&id),
         );
-        if next != self.watching {
-            self.reset_broadcast();
+        let next = selection.map(|(channel, _)| channel.identity.id);
+        let broadcast = selection.and_then(|(channel, _)| channel.broadcast_id.as_ref());
+        let changed_broadcast = next != self.watching || broadcast != self.watch_broadcast.as_ref();
+        let source = selection.map_or(Source::Drops, |(_, source)| source);
+        if settings.watchtime() || source == Source::Streamers {
+            // A late claim receipt stays durable but cannot gate a saved watch.
+            self.claim_wait = None;
+            self.poll_at = None;
+        }
+        if changed_broadcast || source != self.watch_source {
+            let automatic_drops = next != self.watching
+                && self.watch_source == Source::Drops
+                && source == Source::Drops
+                && self.manual.is_none();
+            if changed_broadcast {
+                self.watch_broadcast = broadcast.cloned();
+                self.reset_broadcast();
+            } else {
+                // The same broadcast can gain or lose an eligible Drop. Keep
+                // playback and beacon cadence, but retire its old progress poll.
+                self.reset_progress();
+            }
             self.watching = next;
-            // Confirmations can alternate the Smart leader every minute. Only
-            // automatic Drops switches should keep that interval.
-            if settings.watchtime()
-                || self.manual.is_some()
-                || settings.mining_priority_mode != MiningPriorityMode::Smart
+            self.watch_source = source;
+            if changed_broadcast
+                && (!automatic_drops || settings.mining_priority_mode != MiningPriorityMode::Smart)
             {
                 self.next_watch = self.watch_started;
             }
             self.publish = true;
             if !settings.mining_paused
-                && let Some(channel) = self.channels.iter().find(|c| Some(c.identity.id) == next)
+                && let Some(channel) = self.watched_channel()
             {
                 let status = message("status.watching", &[("channel", &channel.identity.name)]);
                 self.app.status(status.clone()).await;
@@ -413,9 +442,20 @@ impl Mining {
         self.cancel_watch();
         self.playback = None;
         self.watch_started = Instant::now();
+        self.reset_progress();
         self.next_playback = self.watch_started;
-        self.watch_progress = None;
         self.watch_failures = 0;
+    }
+
+    pub(super) fn cancel_poll(&mut self) {
+        self.poll_cancel.cancel();
+        self.poll_cancel = CancellationToken::new();
+    }
+
+    fn reset_progress(&mut self) {
+        self.cancel_poll();
+        self.progress_started = Instant::now();
+        self.watch_progress = None;
         self.poll_at = None;
         self.last_progress = None;
         self.claim_wait = None;
@@ -443,26 +483,35 @@ impl Mining {
                 .beacon_events
                 .get(&id)
                 .is_some_and(|event| *event > requested_at)
+            || self
+                .watched_channel()
+                .is_none_or(|current| current.broadcast_id != channel.broadcast_id)
         {
             return false;
         }
-        let Some(current) = self
-            .channels
-            .iter_mut()
-            .find(|c| c.identity.id == id && c.broadcast_id == channel.broadcast_id)
-        else {
-            return false;
-        };
-        // A delayed metadata refresh cannot restore an invalidated beacon address.
-        if current.beacon_url != channel.beacon_url {
-            current.beacon_url = channel.beacon_url;
-            self.beacon_events.insert(id, at);
-        }
+        self.set_beacon_url(id, channel.beacon_url, at);
         true
     }
 
+    fn set_beacon_url(&mut self, id: u64, url: Option<url::Url>, at: Instant) {
+        // A watch can switch roles mid-request. Both rows own the same broadcast's cache.
+        for row in self.channels.iter_mut().chain(&mut self.streamers) {
+            if row.identity.id == id
+                && row.broadcast_id == self.watch_broadcast
+                && row.beacon_url != url
+            {
+                row.beacon_url.clone_from(&url);
+            }
+        }
+        self.beacon_events.insert(id, at);
+    }
+
     pub(super) fn watch_failed(&mut self, id: u64, now: Instant) -> bool {
-        self.refresh_channels.insert(id, now);
+        match self.watch_source {
+            Source::Drops => &mut self.refresh_channels,
+            Source::Streamers => &mut self.refresh_streamers,
+        }
+        .insert(id, now);
         self.watch_failures += 1;
         if self.watch_failures < 3 {
             return false;
@@ -484,31 +533,30 @@ impl Mining {
         current: Option<&(String, u32)>,
         settings: &Settings,
         now: Instant,
-    ) {
-        if settings.watchtime()
-            || settings.mining_paused
+    ) -> bool {
+        if self.watch_source == Source::Streamers
+            || settings.watchtime()
+            || self.seen.mode_revision != settings.mode_revision
+            || self.watch_paused(settings)
             || self.watching != Some(channel)
             || requested_at < self.watch_started
+            || requested_at < self.progress_started
             || requested_at < self.last_inventory
+            || requested_at < self.progress_updated
             || self
                 .channel_events
                 .get(&channel)
                 .is_some_and(|at| *at > requested_at)
         {
-            return;
+            return false;
         }
-        let newer_progress = self
-            .last_progress
-            .as_ref()
-            .is_some_and(|(_, at)| *at > requested_at);
-        let confirmed = newer_progress
-            || current.is_some_and(|(id, minutes)| {
-                let accepted = self.confirm(id, *minutes, settings);
-                if accepted && self.reported_drop(id, channel, settings).is_some() {
-                    self.last_progress = Some((id.clone(), now));
-                }
-                accepted && self.progress_eligible(id, channel, settings)
-            });
+        let confirmed = current.is_some_and(|(id, minutes)| {
+            let accepted = self.confirm(id, *minutes, settings);
+            if accepted && self.reported_drop(id, channel, settings).is_some() {
+                self.last_progress = Some((id.clone(), now));
+            }
+            accepted && self.progress_eligible(id, channel, settings)
+        });
         if let Some((claimed, _, attempts)) = self.claim_wait.take() {
             if current.is_some_and(|(id, _)| id == &claimed) && attempts < 7 {
                 self.claim_wait = Some((claimed, now + Duration::from_secs(2), attempts + 1));
@@ -527,5 +575,6 @@ impl Mining {
             }
             self.publish = true;
         }
+        true
     }
 }

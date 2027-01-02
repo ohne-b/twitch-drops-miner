@@ -12,6 +12,7 @@ pub(super) enum JobKind {
     Poll,
     Claim,
     Update,
+    Streamers,
     Notification,
 }
 
@@ -110,11 +111,14 @@ impl Mining {
         future: impl Future<Output = Job> + Send + 'static,
     ) {
         let epoch = self.epoch;
-        let channel_reads = matches!(
-            kind,
-            JobKind::Manual | JobKind::Channels | JobKind::Update | JobKind::Poll
-        )
-        .then(|| self.channel_reads.clone());
+        let channel_reads = match kind {
+            JobKind::Manual | JobKind::Channels | JobKind::Update => {
+                Some(self.channel_reads.clone())
+            }
+            JobKind::Poll => Some(self.poll_cancel.clone()),
+            JobKind::Streamers => Some(self.streamer_reads.clone()),
+            _ => None,
+        };
         self.busy.insert(kind);
         let abort = self.jobs.spawn(async move {
             let job = match &channel_reads {
@@ -163,6 +167,14 @@ impl Mining {
             .channel_reads
             .is_some_and(|cancel| cancel.is_cancelled())
         {
+            // A completed session failure still applies after retiring a poll.
+            if let Job::Poll {
+                result: Err(error @ (TwitchError::Unauthorized | TwitchError::Cancelled)),
+                ..
+            } = job
+            {
+                return Err(error);
+            }
             return Ok(());
         }
         // A cache clear fences old reads, but never discards a durable claim receipt.
@@ -251,13 +263,13 @@ impl Mining {
             } => {
                 let outcome = result.and_then(|channels| {
                     let complete = channels.len() == ids.len();
-                    self.update_channels(channels, requested_at);
+                    self.update_channels(channels, requested_at, Source::Streamers, &settings);
                     complete.then_some(()).ok_or(TwitchError::InvalidResponse)
                 });
                 // Do not block unrelated watches, claims, or later batches while
                 // retrying a failed stream lookup. Preserve newer PubSub events.
                 for id in ids {
-                    if let Some(due) = self.refresh_channels.get_mut(&id)
+                    if let Some(due) = self.refresh_streamers.get_mut(&id)
                         && *due <= requested_at
                     {
                         *due = now + Duration::from_secs(10);
@@ -265,7 +277,7 @@ impl Mining {
                 }
                 // Batches share one Activity entry. A healthy batch alone cannot
                 // confirm recovery while earlier lookups still await a retry.
-                if outcome.is_ok() && !self.refresh_channels.is_empty() {
+                if outcome.is_ok() && !self.refresh_streamers.is_empty() {
                     return Ok(());
                 }
                 outcome
@@ -273,7 +285,9 @@ impl Mining {
             Job::Update {
                 result,
                 requested_at,
-            } => result.map(|channels| self.update_channels(channels, requested_at)),
+            } => result.map(|channels| {
+                self.update_channels(channels, requested_at, Source::Drops, &settings)
+            }),
             Job::Playback {
                 state,
                 requested_at,
@@ -291,9 +305,9 @@ impl Mining {
                     return Err(TwitchError::Unauthorized);
                 }
                 if requested_at < self.watch_started
-                    || settings.mining_paused
+                    || self.watch_paused(&settings)
                     || self.watching != Some(state.channel)
-                    || !self.channels.iter().any(|c| state.matches(c))
+                    || self.watched_channel().is_none_or(|c| !state.matches(c))
                 {
                     return Ok(());
                 }
@@ -310,13 +324,16 @@ impl Mining {
                     return Err(error);
                 }
                 let id = channel.identity.id;
-                if settings.mining_paused || !self.accept_beacon(*channel, requested_at, at) {
+                if self.watch_paused(&settings) || !self.accept_beacon(*channel, requested_at, at) {
                     return Ok(());
                 }
                 if result == Ok(true) {
                     self.watch_failures = 0;
                     self.next_watch = at + WATCH_INTERVAL;
-                    if !settings.watchtime() {
+                    if self.watch_source == Source::Drops
+                        && !settings.watchtime()
+                        && requested_at >= self.progress_started
+                    {
                         self.poll_at = Some(at + PROGRESS_DELAY);
                         self.check_watch_progress(id, &settings);
                     }
@@ -334,13 +351,18 @@ impl Mining {
                 requested_at,
                 result,
             } => {
-                self.apply_poll(
+                if let Err(error @ (TwitchError::Unauthorized | TwitchError::Cancelled)) = result {
+                    return Err(error);
+                }
+                if !self.apply_poll(
                     channel,
                     requested_at,
                     result.as_ref().ok().and_then(Option::as_ref),
                     &settings,
                     now,
-                );
+                ) {
+                    return Ok(());
+                }
                 result.map(|_| ())
             }
             Job::Claim {

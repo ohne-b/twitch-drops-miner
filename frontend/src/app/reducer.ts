@@ -1,4 +1,4 @@
-import type { Settings, Snapshot, StatePatch } from '../shared/lib/types';
+import type { Snapshot, StatePatch } from '../shared/lib/types';
 
 export interface MinerState {
   data: Snapshot | null;
@@ -16,25 +16,11 @@ export type StateAction =
   | { type: 'snapshot'; value: Snapshot }
   | { type: 'patch'; value: StatePatch }
   | { type: 'disconnect' }
-  | { type: 'incompatible' }
-  | { type: 'settings'; settings: Settings; revision?: string };
+  | { type: 'incompatible' };
 
 export function reducer(state: MinerState, action: StateAction): MinerState {
   if (action.type === 'disconnect') return { ...state, hydrated: false };
   if (action.type === 'incompatible') return { ...state, hydrated: false, incompatible: true };
-  if (action.type === 'settings') {
-    const current = state.data;
-    // A settings response has no watch state. Switch modes with the account patch
-    // so old channels, manual controls and progress never appear in the new mode.
-    if (
-      !current ||
-      current.settings.mining_mode !== action.settings.mining_mode ||
-      (current.settings.revision !== action.revision &&
-        current.settings.revision !== action.settings.revision)
-    )
-      return state;
-    return { ...state, data: { ...current, settings: action.settings } };
-  }
   const value = action.value;
   if (value.protocol !== 2) return { ...state, hydrated: false, incompatible: true };
   if (!value.instance || !Number.isSafeInteger(value.revision) || value.revision < 1)

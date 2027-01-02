@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import { delayUpdates, savePreference } from './delayedUpdates';
 import AxeBuilder from '@axe-core/playwright';
 import fixture from './fixture.json' with { type: 'json' };
 
@@ -11,7 +12,163 @@ test.beforeEach(async ({ request }) => {
   expect((await request.post('/__test/reset', { headers, data: {} })).ok()).toBe(true);
 });
 
+test('Mining tabs preserve reward progress, filters and a manual timer without saving settings', async ({
+  page,
+}) => {
+  const saves: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith('/settings'))
+      saves.push(request.url());
+  });
+  // Older webviews support URLSearchParams without its size property.
+  await page.addInitScript(() => Reflect.deleteProperty(URLSearchParams.prototype, 'size'));
+  await page.goto('/?q=harbor&channels_page=0');
+  const views = page.getByRole('navigation', { name: 'Mining views' });
+  const watchtime = views.getByRole('link', { name: 'Watchtime' });
+  const drops = views.getByRole('link', { name: 'Drops' });
+  const card = page.getByRole('region', { name: 'Now mining' });
+  const reward = card.getByRole('link', { name: 'Explorer jacket' });
+  await expect(reward).toBeVisible();
+  await watchtime.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Streamers' })).toBeVisible();
+  await expect(reward).toBeVisible();
+  await expect(page).toHaveTitle('70% Rust - Drops Miner');
+  await page.goBack();
+  await expect(drops).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('searchbox', { name: 'Search channels' })).toHaveValue('harbor');
+
+  await page.getByRole('button', { name: 'Mine channel' }).click();
+  await page.getByRole('combobox', { name: 'Twitch channel name or URL' }).fill('extra_streamer');
+  await page.getByRole('spinbutton', { name: 'Auto mode after (minutes, optional)' }).fill('15');
+  await page.getByRole('button', { name: 'Mine', exact: true }).click();
+  const timer = card.getByText(/^Auto mode at /);
+  await expect(timer).toBeVisible();
+  const expiry = await timer.innerText();
+  await watchtime.click();
+  await page.reload();
+  await expect(watchtime).toHaveAttribute('aria-current', 'page');
+  await expect(card.getByText('Watching extra_streamer')).toBeVisible();
+  await expect(timer).toHaveText(expiry);
+  await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await page.getByRole('link', { name: 'Back to mining' }).click();
+  await expect(watchtime).toHaveAttribute('aria-current', 'page');
+  await expect(timer).toHaveText(expiry);
+  await drops.click();
+  await expect(page).toHaveURL(/\/\?q=harbor&channels_page=0$/);
+  await expect(timer).toHaveText(expiry);
+  expect(saves).toEqual([]);
+});
+
 for (const width of [1440, 320]) {
+  test(`Drops uses saved streamers while idle without changing modes at ${width}px`, async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const save = async (data: object) =>
+      expect((await request.post('/api/settings', { headers, data })).ok()).toBe(true);
+    await save({ streamers_to_watch: [pinecrest, northwind, harbor] });
+    await page.goto('/');
+    const views = page.getByRole('navigation', { name: 'Mining views' });
+    await expect(views.getByRole('link')).toHaveText(['Drops', 'Watchtime']);
+    const drops = views.getByRole('link', { name: 'Drops', exact: true });
+    await expect(drops).toHaveAttribute('aria-current', 'page');
+    await expect(page).toHaveTitle('70% Rust - Drops Miner');
+    await save({ games_to_watch: [] });
+    const watching = page.getByRole('region', { name: 'Now watching' });
+    await expect(watching.getByRole('link')).toHaveText('Northwind');
+    await expect(watching.getByText('Watchtime')).toBeVisible();
+    await expect(watching.getByRole('progressbar')).toHaveCount(0);
+    await expect(drops).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('heading', { name: 'Up next' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Channels' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Mine channel' })).toBeEnabled();
+    await expect(page.locator('#channels-list .row')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Add streamer' })).toHaveCount(0);
+    await save({ streamers_to_watch: [harbor, northwind] });
+    await expect(page).toHaveTitle('Watching Harbor - Drops Miner');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      width,
+    );
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await save({ games_to_watch: fixture.settings.games_to_watch });
+    await expect(page).toHaveTitle('70% Rust - Drops Miner');
+    await expect(page.getByRole('button', { name: 'Watch harbor', exact: true })).toBeVisible();
+    expect(await (await request.get('/api/settings')).json()).toMatchObject({
+      mining_mode: 'drops',
+      watchtime_fallback: true,
+      streamers_to_watch: [harbor, northwind],
+    });
+  });
+
+  test(`idle watching can be disabled independently of Watchtime at ${width}px`, async ({
+    page,
+    request,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const settings = async () => (await request.get('/api/settings')).json();
+    const streamers = [harbor, northwind];
+    expect(
+      (
+        await request.post('/api/settings', {
+          headers,
+          data: { games_to_watch: [], streamers_to_watch: streamers },
+        })
+      ).ok(),
+    ).toBe(true);
+    await page.goto('/');
+    await expect(page).toHaveTitle('Watching Harbor - Drops Miner');
+    await page.getByRole('link', { name: 'Edit', exact: true }).click();
+    const name = 'Watch saved streamers when idle';
+    const control = page.getByRole('checkbox', { name });
+    const mode = page.getByRole('combobox', { name: 'Mining mode', exact: true });
+    await expect(mode).toHaveValue('drops');
+    await expect(mode.getByRole('option')).toHaveText(['Drops', 'Watchtime']);
+    await expect(control).toBeChecked();
+    await page.getByRole('button', { name: name + ' help' }).click();
+    await expect(page.getByRole('note', { name: name + ' help' })).toContainText('Watchtime list');
+    await page.keyboard.press('Escape');
+    await control.press('Space');
+    await expect.poll(settings).toMatchObject({
+      mining_mode: 'drops',
+      watchtime_fallback: false,
+      streamers_to_watch: streamers,
+    });
+    await page.reload();
+    await expect(control).not.toBeChecked();
+    await page.getByRole('link', { name: 'Back to mining' }).click();
+    await expect(page).toHaveTitle('Idle - Drops Miner');
+    const views = page.getByRole('navigation', { name: 'Mining views' });
+    const watchtime = views.getByRole('link', { name: 'Watchtime' });
+    await watchtime.click();
+    await expect(page.getByText(/Idle watching is off/)).toBeVisible();
+    await expect(page).toHaveTitle('Idle - Drops Miner');
+    const edit = page.getByRole('link', { name: 'Edit', exact: true });
+    await edit.click();
+    await mode.selectOption('watchtime');
+    await expect(control).toBeDisabled();
+    await expect.poll(settings).toMatchObject({
+      mining_mode: 'watchtime',
+      watchtime_fallback: false,
+      streamers_to_watch: streamers,
+    });
+    await page.getByRole('link', { name: 'Back to mining' }).click();
+    await expect(watchtime).toHaveAttribute('aria-current', 'page');
+    await expect(edit).toBeFocused();
+    await expect(page).toHaveTitle('Watching Harbor - Drops Miner');
+    await views.getByRole('link', { name: 'Drops' }).click();
+    await expect(page.getByText('This account is set to Watchtime only.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Mine channel' })).toHaveCount(0);
+    await expect(page).toHaveTitle('Watching Harbor - Drops Miner');
+    await page.getByRole('link', { name: 'Mining preferences' }).click();
+    await mode.selectOption('drops');
+    await expect(control).not.toBeChecked();
+    await control.check();
+    await expect.poll(settings).toMatchObject({ mining_mode: 'drops', watchtime_fallback: true });
+    await page.getByRole('link', { name: 'Back to mining' }).click();
+    await expect(page).toHaveTitle('Watching Harbor - Drops Miner');
+  });
+
   test(`Watchtime saves ranked live and offline streamers and preserves Drops at ${width}px`, async ({
     page,
     request,
@@ -35,21 +192,21 @@ for (const width of [1440, 320]) {
       return route.fulfill({ json });
     });
     await page.goto('/');
-    const mode = page.getByRole('group', { name: 'Mining mode' });
-    const drops = mode.getByRole('button', { name: 'Drops', exact: true });
-    const watchtime = mode.getByRole('button', { name: 'Watchtime', exact: true });
+    const views = page.getByRole('navigation', { name: 'Mining views' });
+    const drops = views.getByRole('link', { name: 'Drops', exact: true });
+    const watchtime = views.getByRole('link', { name: 'Watchtime', exact: true });
     const add = page.getByRole('button', { name: 'Add streamer', exact: true });
     const picker = page.getByRole('dialog', { name: 'Add streamer' });
     const input = picker.getByRole('combobox');
     const list = page.getByRole('list', { name: 'Streamer priorities' });
     const watching = page.getByRole('region', { name: 'Now watching' }).getByRole('link');
     const settings = async () => (await request.get('/api/settings')).json();
-    await expect(drops).toHaveAttribute('aria-pressed', 'true');
+    await expect(drops).toHaveAttribute('aria-current', 'page');
     if (width === 320) {
-      expect((await mode.boundingBox())!.height).toBeLessThanOrEqual(36);
-      for (const button of [drops, watchtime]) {
+      expect((await views.boundingBox())!.height).toBeLessThanOrEqual(36);
+      for (const link of [drops, watchtime]) {
         expect(
-          await button.evaluate((element) => {
+          await link.evaluate((element) => {
             const box = element.getBoundingClientRect();
             const x = box.left + box.width / 2;
             const middle = box.top + box.height / 2;
@@ -63,9 +220,20 @@ for (const width of [1440, 320]) {
     await page.getByRole('button', { name: 'Watch harbor', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Return to Auto Mode' })).toBeVisible();
     await watchtime.click();
-    await expect(watchtime).toHaveAttribute('aria-pressed', 'true');
+    await expect(watchtime).toHaveAttribute('aria-current', 'page');
     await expect(page.getByText('No streamers added yet.')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Up next' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Return to Auto Mode' })).toBeVisible();
+    expect((await settings()).mining_mode).toBe('drops');
+    const mode = page.getByRole('combobox', { name: 'Mining mode', exact: true });
+    await page.getByRole('link', { name: 'Edit', exact: true }).click();
+    await mode.selectOption('watchtime');
+    await expect
+      .poll(settings)
+      .toMatchObject({ mining_mode: 'watchtime', watchtime_fallback: true });
+    await page.getByRole('link', { name: 'Back to mining' }).click();
+    await expect(page.getByText('Add a streamer to start watching')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Return to Auto Mode' })).toHaveCount(0);
     await expect(page.getByRole('progressbar')).toHaveCount(0);
     await add.click();
     await expect(input).toBeFocused();
@@ -113,6 +281,11 @@ for (const width of [1440, 320]) {
     await list.getByRole('button', { name: 'Remove Harbor' }).click();
     await expect(watching).toHaveText('Northwind');
     await drops.click();
+    await expect(watching).toHaveText('Northwind');
+    await page.getByRole('link', { name: 'Mining preferences' }).click();
+    await mode.selectOption('drops');
+    await expect.poll(settings).toMatchObject({ mining_mode: 'drops', watchtime_fallback: true });
+    await page.getByRole('link', { name: 'Back to mining' }).click();
     await expect(page.getByRole('heading', { name: 'Up next' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Return to Auto Mode' })).toHaveCount(0);
     await expect(page).toHaveTitle('70% Rust - Drops Miner');
@@ -128,6 +301,159 @@ for (const width of [1440, 320]) {
   });
 }
 
+test('returning from preferences reveals the focused link in a short window', async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 640, height: 375 });
+  const data = { mining_mode: 'watchtime', streamers_to_watch: [northwind] };
+  expect((await request.post('/api/settings', { headers, data })).ok()).toBe(true);
+  await page.goto('/');
+  const preferences = page.getByRole('link', { name: 'Mining preferences' });
+  await preferences.press('Enter');
+  await page.getByRole('link', { name: 'Back to mining' }).press('Enter');
+  await expect(preferences).toBeFocused();
+  await expect(preferences).toBeInViewport({ ratio: 0.99 });
+});
+
+test('a saved mode stays selected while account updates are delayed', async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
+  const updates = await delayUpdates(page);
+  const mode = page.getByRole('combobox', { name: 'Mining mode', exact: true });
+  await savePreference(page, () => mode.selectOption('watchtime'));
+  await expect.poll(() => updates.pending.length).toBeGreaterThan(0);
+  await expect(mode).toHaveValue('watchtime');
+  await expect(
+    page.getByRole('checkbox', { name: 'Watch saved streamers when idle' }),
+  ).toBeDisabled();
+  await savePreference(page, () =>
+    page.getByRole('checkbox', { name: 'Automatically claim drops' }).uncheck(),
+  );
+  await page.getByRole('link', { name: 'Back to mining' }).click();
+  await expect(page.getByRole('region', { name: 'Now mining' })).toBeVisible();
+  const edit = page.getByRole('link', { name: 'Edit', exact: true });
+  await expect(edit).toBeFocused();
+  await expect(edit).toBeInViewport({ ratio: 0.99 });
+  updates.release();
+  await expect(page.getByText('This account is set to Watchtime only.')).toBeVisible();
+  const preferences = page.getByRole('link', { name: 'Mining preferences' });
+  await expect(preferences).toBeFocused();
+  await expect(preferences).toBeInViewport({ ratio: 0.99 });
+  await preferences.click();
+  await expect(mode).toHaveValue('watchtime');
+  await expect(page.getByRole('checkbox', { name: 'Automatically claim drops' })).not.toBeChecked();
+});
+
+test('a successful mode retry uses the latest revision before the feed catches up', async ({
+  page,
+  request,
+}) => {
+  const updates = await delayUpdates(page);
+  const mode = page.getByRole('combobox', { name: 'Mining mode', exact: true });
+  expect(
+    (await request.post('/api/settings', { headers, data: { skip_insufficient_time: true } })).ok(),
+  ).toBe(true);
+  await savePreference(page, () => mode.selectOption('watchtime'), 409);
+  await savePreference(page, () =>
+    page.getByRole('button', { name: 'Try again', exact: true }).click(),
+  );
+  await expect(
+    page.getByRole('checkbox', { name: 'Skip drops with insufficient time' }),
+  ).toBeChecked();
+  await expect(mode).toHaveValue('watchtime');
+  await savePreference(page, () =>
+    page.getByRole('checkbox', { name: 'Automatically claim drops' }).uncheck(),
+  );
+  updates.release();
+  await expect(mode).toHaveValue('watchtime');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('older preference updates cannot undo the latest mode save', async ({ page }) => {
+  const updates = await delayUpdates(page);
+  const mode = page.getByRole('combobox', { name: 'Mining mode', exact: true });
+  const claim = page.getByRole('checkbox', { name: 'Automatically claim drops' });
+  await savePreference(page, () =>
+    page.getByRole('checkbox', { name: 'Watch saved streamers when idle' }).uncheck(),
+  );
+  await expect.poll(() => updates.pending.length).toBeGreaterThan(0);
+  await savePreference(page, () => claim.uncheck());
+  await savePreference(page, () => mode.selectOption('watchtime'));
+  updates.pending.shift()!();
+  await savePreference(page, () =>
+    page.getByRole('checkbox', { name: 'Skip drops with insufficient time' }).check(),
+  );
+  await expect(mode).toHaveValue('watchtime');
+  await expect(claim).not.toBeChecked();
+  updates.release();
+});
+
+test('a mode update leaves the open streamer picker and focus intact', async ({ page }) => {
+  const updates = await delayUpdates(page, '/?tab=watchtime&edit=priorities');
+  const mode = page.getByRole('combobox', { name: 'Mining mode', exact: true });
+  await savePreference(page, () => mode.selectOption('watchtime'));
+  await page.getByRole('link', { name: 'Back to mining' }).click();
+  await expect(page.getByRole('link', { name: 'Edit', exact: true })).toBeFocused();
+  await page.getByRole('button', { name: 'Add streamer' }).click();
+  const input = page.getByRole('dialog', { name: 'Add streamer' }).getByRole('combobox');
+  await input.fill('harbor');
+  updates.release();
+  await expect(page.getByRole('region', { name: 'Now watching' })).toBeVisible();
+  await expect(input).toHaveValue('harbor');
+  await expect(input).toBeFocused();
+});
+
+async function rejectManualSelection(page: Page) {
+  await page.route('**/api/accounts/primary/channels/select', (route) =>
+    route.fulfill({ status: 503, json: { detail: 'unavailable' } }),
+  );
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Watch harbor', exact: true }).click();
+  const error = page.getByRole('alert').filter({ hasText: 'Request failed' });
+  await expect(error).toBeVisible();
+  const views = page.getByRole('navigation', { name: 'Mining views' });
+  await views.getByRole('link', { name: 'Watchtime' }).click();
+  await expect(error).toBeVisible();
+  return { error, views };
+}
+
+test('a confirmed mode change clears manual channel errors on both tabs', async ({
+  page,
+  request,
+}) => {
+  const { error, views } = await rejectManualSelection(page);
+  const save = async (mining_mode: string) =>
+    expect((await request.post('/api/settings', { headers, data: { mining_mode } })).ok()).toBe(
+      true,
+    );
+  await save('watchtime');
+  await expect(page.getByRole('region', { name: 'Now watching' })).toBeVisible();
+  await expect(error).toHaveCount(0);
+  await save('drops');
+  await views.getByRole('link', { name: 'Drops' }).click();
+  await expect(page.getByRole('region', { name: 'Now mining' })).toBeVisible();
+  await expect(error).toHaveCount(0);
+});
+
+test('a mode round trip during disconnect clears obsolete manual errors', async ({
+  page,
+  request,
+}) => {
+  const { error } = await rejectManualSelection(page);
+  const add = page.getByRole('button', { name: 'Add streamer' });
+  await page.context().setOffline(true);
+  await expect(add).toBeDisabled();
+  for (const mining_mode of ['watchtime', 'drops']) {
+    expect((await request.post('/api/settings', { headers, data: { mining_mode } })).ok()).toBe(
+      true,
+    );
+  }
+  await page.context().setOffline(false);
+  await expect(add).toBeEnabled();
+  await expect(page.getByRole('region', { name: 'Now mining' })).toBeVisible();
+  await expect(error).toHaveCount(0);
+});
+
 test('dragged streamer priorities survive a save conflict and retry', async ({ page, request }) => {
   const saved = async () => (await (await request.get('/api/settings')).json()).streamers_to_watch;
   expect(
@@ -138,7 +464,7 @@ test('dragged streamer priorities survive a save conflict and retry', async ({ p
       })
     ).ok(),
   ).toBe(true);
-  await page.goto('/');
+  await page.goto('/?tab=watchtime');
   await expect(page).toHaveTitle('Watching Northwind - Drops Miner');
   await page.route('**/api/accounts/primary/settings', (route) =>
     route.fulfill({ status: 409, json: { detail: 'settings_conflict' } }),

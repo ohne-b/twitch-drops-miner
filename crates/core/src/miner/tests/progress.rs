@@ -1,6 +1,161 @@
 use super::*;
 
 #[tokio::test]
+async fn poll_from_before_a_mode_round_trip_cannot_stall_a_drop() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = select(&mut miner).await;
+    miner.campaigns[0].drops[0].estimated_minutes = MAX_ESTIMATED_MINUTES - 1;
+    miner.spawn(
+        JobKind::Poll,
+        std::future::ready(Job::Poll {
+            channel: 10,
+            requested_at: Instant::now(),
+            result: Ok(None),
+        }),
+    );
+
+    // Both saves can finish before the worker processes either notification.
+    let watchtime = settings
+        .patched(&json!({"mining_mode":"watchtime"}))
+        .unwrap();
+    let drops = watchtime.patched(&json!({"mining_mode":"drops"})).unwrap();
+    miner.app.change_settings(|_| Ok(watchtime)).await.unwrap();
+    miner
+        .app
+        .change_settings(|_| Ok(drops.clone()))
+        .await
+        .unwrap();
+    finish_job(&mut miner, &pool).await;
+    assert_eq!(
+        miner.campaigns[0].drops[0].estimated_minutes,
+        MAX_ESTIMATED_MINUTES - 1
+    );
+    assert!(miner.campaigns[0].can_mine(&drops, Utc::now()));
+    assert!(!miner.refresh);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn pause_releases_the_poll_slot_without_losing_a_manual_reward() {
+    let server = MockServer::start().await;
+    for coalesced in [false, true] {
+        let (_dir, mut miner, _, mut pool) = miner(&server).await;
+        let settings = select(&mut miner).await;
+        miner.manual = Some(ManualSelection::new(10, None));
+        let now = Instant::now();
+        miner.apply_poll(10, now, Some(&("drop-one".into(), 13)), &settings, now);
+        miner.spawn(JobKind::Poll, std::future::pending());
+        let poll = miner.poll_cancel.clone();
+        let paused = settings.patched(&json!({"mining_paused":true})).unwrap();
+        if !coalesced {
+            miner.reselect(&paused).await;
+            assert!(poll.is_cancelled());
+        }
+        let resumed = paused.patched(&json!({"mining_paused":false})).unwrap();
+        *miner.app.settings.write().await = resumed.clone();
+        miner.reselect(&resumed).await;
+        assert!(poll.is_cancelled());
+        assert!(!miner.poll_cancel.is_cancelled());
+        finish_job(&mut miner, &pool).await;
+        assert!(miner.active_drop(&resumed, Utc::now()).is_some());
+        miner.schedule(&resumed).await;
+        assert!(miner.busy.contains(&JobKind::Watch));
+        miner.cancel_watch();
+        finish_job(&mut miner, &pool).await;
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
+async fn stale_polls_cannot_delay_resume_or_change_progress_activity() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = select(&mut miner).await;
+    let requested_at = Instant::now();
+    let poll = |result| Job::Poll {
+        channel: 10,
+        requested_at,
+        result,
+    };
+    miner
+        .complete(poll(Err(TwitchError::Network)), &pool)
+        .await
+        .unwrap();
+    let activity = miner.app.snapshot.read().await.activity.clone();
+    assert!(
+        activity
+            .iter()
+            .any(|entry| !entry.recovered && entry.channel_id == Some(10))
+    );
+    let resumed = settings
+        .patched(&json!({"mining_paused":true}))
+        .unwrap()
+        .patched(&json!({"mining_paused":false}))
+        .unwrap();
+    *miner.app.settings.write().await = resumed.clone();
+    let retry = Instant::now();
+    miner.next_retry = retry;
+    for reselected in [false, true] {
+        if reselected {
+            miner.reselect(&resumed).await;
+        }
+        miner
+            .complete(poll(Err(TwitchError::Network)), &pool)
+            .await
+            .unwrap();
+        miner.complete(poll(Ok(None)), &pool).await.unwrap();
+        assert_eq!(miner.next_retry, retry);
+        assert_eq!(miner.app.snapshot.read().await.activity, activity);
+        for error in [TwitchError::Unauthorized, TwitchError::Cancelled] {
+            assert_eq!(miner.complete(poll(Err(error)), &pool).await, Err(error));
+        }
+    }
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn queued_polls_cannot_estimate_after_resume_but_keep_session_errors() {
+    let server = MockServer::start().await;
+    for error in [
+        None,
+        Some(TwitchError::Unauthorized),
+        Some(TwitchError::Cancelled),
+    ] {
+        let (_dir, mut miner, _, mut pool) = miner(&server).await;
+        let settings = select(&mut miner).await;
+        miner.spawn(JobKind::Poll, async move {
+            Job::Poll {
+                channel: 10,
+                requested_at: Instant::now(),
+                result: error.map_or(Ok(None), Err),
+            }
+        });
+        // A terminal response was already queued. Otherwise the task has
+        // not run yet and would timestamp an obsolete poll after resume.
+        let ready = if error.is_some() {
+            miner.jobs.join_next().await
+        } else {
+            None
+        };
+        let paused = settings.patched(&json!({"mining_paused":true})).unwrap();
+        let resumed = paused.patched(&json!({"mining_paused":false})).unwrap();
+        miner.reselect(&resumed).await;
+        *miner.app.settings.write().await = resumed;
+        let completed = match ready {
+            Some(job) => job,
+            None => miner.jobs.join_next().await.unwrap(),
+        };
+        assert_eq!(
+            miner.finish_job(completed, &pool).await,
+            error.map_or(Ok(()), Err)
+        );
+        assert_eq!(miner.campaigns[0].drops[0].estimated_minutes, 0);
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
 async fn empty_current_drop_preserves_watching_polling_and_account_evidence() {
     for manual in [false, true] {
         for claim_wait in [false, true] {
@@ -427,30 +582,206 @@ async fn inventory_refresh_cannot_replace_progress_confirmed_after_the_request_s
     pool.close().await;
 }
 
-#[tokio::test]
-async fn late_poll_cannot_erase_newer_pubsub_progress() {
+fn add_successor(miner: &mut Mining) {
+    let mut next = miner.campaigns[0].drops[0].clone();
+    next.id = "next".into();
+    next.prerequisites = vec!["drop-one".into()];
+    next.confirmed_minutes = 0;
+    miner.campaigns[0].drops.push(next);
+}
+
+#[tokio::test(start_paused = true)]
+async fn duplicate_disputed_minutes_above_the_requirement_leave_fresh_polls_intact() {
     let server = MockServer::start().await;
-    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
     let settings = select(&mut miner).await;
+    add_successor(&mut miner);
+    let previous = &mut miner.campaigns[0].drops[0];
+    previous.reported_minutes = Some(59);
+    previous.progress_disputed = true;
+    miner.confirm("next", 4, &settings);
+    let displayed = miner.last_progress.clone();
+    let before = Instant::now();
+    miner.claim_wait = Some(("other".into(), before, 0));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    miner.confirm("drop-one", 61, &settings);
+    assert!(!miner.apply_poll(10, before, None, &settings, Instant::now()));
+
+    let fresh = Instant::now();
+    for minutes in [60, 61, u32::MAX] {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        miner.confirm("drop-one", minutes, &settings);
+        assert_eq!(miner.last_progress, displayed);
+    }
+    let previous = &miner.campaigns[0].drops[0];
+    assert_eq!(previous.reported_minutes, Some(60));
+    assert_eq!(previous.confirmed_minutes, 12);
+    assert!(previous.progress_disputed);
+    assert!(miner.apply_poll(10, fresh, None, &settings, Instant::now()));
+    assert!(miner.claim_wait.is_none());
+    pool.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn successor_completion_retires_older_polls_before_prerequisite_claim_evidence() {
+    let server = MockServer::start().await;
+    for previous in [59, 0] {
+        let (_dir, mut miner, _, mut pool) = miner(&server).await;
+        let settings = fallback::with_streamers(&mut miner, &pool).await;
+        add_successor(&mut miner);
+        miner.confirm("drop-one", 60, &settings);
+        let mut other =
+            Campaign::parse(&campaign_json("other"), &HashMap::new(), Utc::now()).unwrap();
+        other.drops[0].estimated_minutes = MAX_ESTIMATED_MINUTES - 1;
+        miner.campaigns.push(other);
+        if previous > 0 {
+            miner.confirm("next", previous, &settings);
+            assert_eq!(
+                miner.active_drop(&settings, Utc::now()).unwrap().1.id,
+                "next"
+            );
+        }
+        assert!(!miner.progress_eligible("next", 10, &settings));
+        let requested_at = Instant::now();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        miner.confirm("next", 60, &settings);
+        assert!(!miner.campaigns[0].drops[0].claimed);
+        assert_eq!(miner.campaigns[0].drops[1].confirmed_minutes, 60);
+        assert!(!miner.apply_poll(10, requested_at, None, &settings, Instant::now()));
+        miner.reselect(&settings).await;
+        assert_eq!(miner.watching, Some(10));
+        assert_eq!(
+            miner.active_drop(&settings, Utc::now()).unwrap().1.id,
+            "drop-other"
+        );
+        assert_eq!(
+            miner.campaigns[1].drops[0].estimated_minutes,
+            MAX_ESTIMATED_MINUTES - 1
+        );
+        pool.close().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn parallel_completion_retires_old_polls_without_changing_the_active_reward() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = fallback::with_streamers(&mut miner, &pool).await;
+    let mut second =
+        Campaign::parse(&campaign_json("second"), &HashMap::new(), Utc::now()).unwrap();
+    second.drops[0].confirmed_minutes = 59;
+    miner.campaigns.push(second);
+    miner.confirm("drop-one", 13, &settings);
+    let displayed = miner.last_progress.clone();
+    tokio::time::advance(WATCH_INTERVAL).await;
     let requested_at = Instant::now();
-    miner.confirm("drop-one", 31, &settings);
+    miner.campaigns[0].drops[0].estimated_minutes = MAX_ESTIMATED_MINUTES - 1;
+    let retry = miner.next_retry;
+    let activity = miner.app.snapshot.read().await.activity.clone();
+
+    tokio::time::advance(Duration::from_secs(1)).await;
+    miner.confirm("drop-second", 60, &settings);
+    assert_eq!(miner.last_progress, displayed);
     miner
         .complete(
             Job::Poll {
-                requested_at,
                 channel: 10,
-                result: Ok(Some(("drop-one".into(), 12))),
+                requested_at,
+                result: Err(TwitchError::Network),
             },
             &pool,
         )
         .await
         .unwrap();
-    let minutes = miner.campaigns[0].drops[0].confirmed_minutes;
-    pool.close().await;
+    miner.reselect(&settings).await;
     assert_eq!(
-        minutes, 31,
-        "poll begun before PubSub confirmation must not replace it"
+        miner.watching,
+        Some(10),
+        "an old poll triggered idle fallback"
     );
+    assert_eq!(
+        miner.campaigns[0].drops[0].estimated_minutes,
+        MAX_ESTIMATED_MINUTES - 1
+    );
+    assert_eq!(miner.next_retry, retry);
+    assert_eq!(miner.app.snapshot.read().await.activity, activity);
+
+    // A reply from before completion cannot release a claim wait. A duplicate
+    // completion still lets the next poll through.
+    let now = Instant::now();
+    miner.claim_wait = Some(("previous".into(), now, 0));
+    miner.next_watch = now + WATCH_INTERVAL;
+    assert!(!miner.apply_poll(10, requested_at, None, &settings, now));
+    assert!(miner.claim_wait.is_some());
+    assert_eq!(miner.next_watch, now + WATCH_INTERVAL);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    miner.confirm("drop-second", 60, &settings);
+    assert!(miner.apply_poll(10, now, None, &settings, Instant::now()));
+    assert!(miner.claim_wait.is_none());
+    pool.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_poll_cannot_erase_newer_pubsub_progress() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    select(&mut miner).await;
+    let requested_at = Instant::now();
+    let poll = |result| Job::Poll {
+        requested_at,
+        channel: 10,
+        result,
+    };
+    miner
+        .complete(poll(Err(TwitchError::Network)), &pool)
+        .await
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    miner
+        .event(Event::Progress {
+            id: "drop-one".into(),
+            minutes: 31,
+        })
+        .await
+        .unwrap();
+    let retry = miner.next_retry;
+    let activity = miner.app.snapshot.read().await.activity.clone();
+    let wait = Some(("previous".into(), requested_at, 0));
+    miner.claim_wait = wait.clone();
+    miner.next_watch = requested_at + WATCH_INTERVAL;
+    for result in [Err(TwitchError::Network), Ok(Some(("drop-one".into(), 12)))] {
+        miner.complete(poll(result), &pool).await.unwrap();
+        assert_eq!(miner.next_retry, retry);
+        assert_eq!(miner.app.snapshot.read().await.activity, activity);
+        assert_eq!(miner.claim_wait, wait);
+        assert_eq!(miner.next_watch, requested_at + WATCH_INTERVAL);
+        assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 31);
+    }
+    // A fresh response still releases the claim wait and recovers the error.
+    miner
+        .complete(
+            Job::Poll {
+                requested_at: Instant::now(),
+                channel: 10,
+                result: Ok(None),
+            },
+            &pool,
+        )
+        .await
+        .unwrap();
+    assert!(miner.claim_wait.is_none());
+    assert!(miner.next_watch <= Instant::now());
+    assert!(
+        miner
+            .app
+            .snapshot
+            .read()
+            .await
+            .activity
+            .iter()
+            .any(|entry| entry.recovered && entry.channel_id == Some(10))
+    );
+    pool.close().await;
 }
 
 #[tokio::test]

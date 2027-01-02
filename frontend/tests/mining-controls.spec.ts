@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { delayUpdates, savePreference } from './delayedUpdates';
 import fixture from './fixture.json' with { type: 'json' };
 
 const headers = { 'X-TDM-Request': '1' };
@@ -67,6 +68,57 @@ for (const status of [409, 500])
     await page.clock.runFor(5000);
     await expect(countdown).toHaveText(frozen!);
   });
+
+test('pause freezes the countdown and a quick resume waits for the delayed feed', async ({
+  page,
+  request,
+}) => {
+  await request.post('/api/settings', { headers, data: { show_progress_countdown: true } });
+  await page.clock.install();
+  const updates = await delayUpdates(page, '/');
+  const pause = page.getByRole('button', { name: 'Pause mining', exact: true });
+  const resume = page.getByRole('button', { name: 'Resume mining', exact: true });
+  const countdown = page
+    .locator('section[aria-labelledby="mining-heading"]')
+    .getByText(/~\d+:\d{2}:\d{2} left/);
+  await savePreference(page, () => pause.click());
+  await expect(resume).toBeEnabled();
+  await expect(page).toHaveTitle('Paused - Drops Miner');
+  await expect(
+    page.getByRole('region', { name: 'Channels', exact: true }).getByText('Watching'),
+  ).toHaveCount(0);
+  const frozen = await countdown.innerText();
+  await page.clock.runFor(5000);
+  await expect(countdown).toHaveText(frozen);
+
+  await savePreference(page, () => resume.click());
+  await expect(resume).toBeDisabled();
+  await expect(resume).toHaveAttribute('aria-busy', 'true');
+  await page.clock.runFor(5000);
+  await expect(page).toHaveTitle('Paused - Drops Miner');
+  await expect(countdown).toHaveText(frozen);
+  updates.release();
+  await expect(pause).toBeEnabled();
+  await expect(page).toHaveTitle('70% Rust - Drops Miner');
+  await page.clock.runFor(5000);
+  await expect(countdown).not.toHaveText(frozen);
+});
+
+test('an acknowledged resume remains busy while the account feed is paused', async ({
+  page,
+  request,
+}) => {
+  await request.post('/api/settings', { headers, data: { mining_paused: true } });
+  const updates = await delayUpdates(page, '/');
+  const resume = page.getByRole('button', { name: 'Resume mining', exact: true });
+  await savePreference(page, () => resume.click());
+  await expect.poll(() => updates.pending.length).toBeGreaterThan(0);
+  await expect(resume).toHaveAttribute('aria-busy', 'true');
+  await expect(resume).toBeDisabled();
+  await expect(page).toHaveTitle('Paused - Drops Miner');
+  updates.release();
+  await expect(page.getByRole('button', { name: 'Pause mining', exact: true })).toBeEnabled();
+});
 
 test('resume waits for the worker state without flashing a paused subtitle or idle title', async ({
   page,

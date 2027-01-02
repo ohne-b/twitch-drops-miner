@@ -194,8 +194,8 @@ embed it and run without a build tool/runtime companion. Production builds never
 - Bulk pause/resume and preference copying capture target IDs and settings revisions. Apply
   each independently and report partial failures. Copy games/order, priority, automatic reward
   rules, insufficient-time skipping, ignores and reward types. Copying auto-claim is explicit.
-  Do not copy pause, mining mode, saved streamers, reward targets, manual selection,
-  credentials, history, display filters, Connection or Telegram settings.
+  Do not copy pause, mining mode, Watchtime fallback, saved streamers, reward targets,
+  manual selection, credentials, history, display filters, Connection or Telegram settings.
 - One Telegram bot handles all accounts. `/accounts` offers an owner-only paginated selector,
   independent of the viewed UI account; existing commands target that saved selection. Inline
   selections require a fresh issued nonce, matching private owner and bot identity and a valid
@@ -235,21 +235,49 @@ embed it and run without a build tool/runtime companion. Production builds never
 
 ## Mining contracts
 
-- Each account saves `mining_mode` (default `drops`) and `streamers_to_watch` independently
-  of game and reward preferences. Smart priority and starred rewards affect only Drops.
+- Each account saves `mining_mode` (default `drops` or explicit `watchtime`),
+  `watchtime_fallback` (default true) and `streamers_to_watch` independently of game
+  and reward preferences. Load the early saved `hybrid` value as Drops with fallback.
+  Preserve both ordered lists. In Drops mode, keep Smart priority, starred rewards
+  and manual selection. An offline manual selection still waits. With fallback enabled
+  and no eligible live Drops channel, use the saved Watchtime order and return to Drops
+  as soon as a live match is known. Keep Up next, inventory, claims and discovery running.
+  Changing the preference preserves manual watches and pending lookups. Disabling it
+  stops fallback and saved streamer checks in Drops mode. Watchtime ignores this setting.
+  A change of role on the same broadcast fences old progress polls and clears
+  progress and claim waits. Honor in-flight beacon acknowledgements on that broadcast.
+  A replacement broadcast starts fresh even if the broadcaster ID is unchanged.
   In `watchtime`, watch one live saved streamer at a time,
   in list order, regardless of inventory, game or Drops support. Switch as soon as a higher
   priority goes live, subject to normal failed-stream cooldowns. Wait if none are live.
-  Entering Watchtime ends pending and active manual selections. Returning to Drops restores
-  game-based discovery. Carry an in-memory mode revision through saves, manual commands,
+  Changing the saved mode ends pending and active manual selections. Returning to Drops
+  restores game-based discovery. Carry an in-memory mode revision through saves, manual commands,
   publication and network renewal so even a coalesced round trip ends prior selections.
-  Cancel obsolete channel reads and progress polls on mode or
-  Watchtime list changes. Discard late results, preserving accepted claims.
+  Cancel obsolete channel reads and progress polls on mode changes. Check the saved
+  mode revision before applying a poll even if the worker has yet to process the change.
+  Saved-list edits cancel only saved streamer reads. Discard late results, preserving
+  accepted claims.
 - Save only bounded, unique Twitch IDs, logins and display names from search, up to the
   existing 199-channel limit. Check IDs on live resolution so a reassigned login cannot
-  redirect a watch. Subscribe to saved channels including offline ones. Resolve StreamInfo
-  in batches of 20 with a 30-second timeout. Recheck every five minutes even if inventory
-  fails. Keep live broadcasts through metadata changes. Process the oldest due checks
+  redirect a watch. When using the saved list, subscribe to offline channels too.
+  Keep live checks separate so streamer lookups never grant Drops eligibility or block discovery.
+  Match refreshes by ID and case-insensitive login. Rediscover a potential match when
+  the directory still has its old login. Discard obsolete refreshes before changing
+  either list or clearing pending checks. A missing login rules out only that login,
+  while PubSub offline events apply to the broadcaster ID.
+  Order evidence by request time. Preserve newer offline events,
+  broadcasts and games through outstanding directory and manual lookups even after list edits.
+  An older directory that omits a channel cannot discard its newer verification or pending
+  check. Recheck Drops eligibility when a saved check finds a new broadcast or game.
+  Refresh discovery for potential matches outside the directory. Keep the last known
+  game through title edits and missing saved-stream metadata. Only a response that
+  reports a game updates the time of the last category observation for that broadcast.
+  A delayed saved check can fill in a missing game for the same broadcast without changing
+  the newer Drops decision.
+  Deduplicate IDs and cap subscriptions and published rows at 199, keeping the active
+  watch and ranked directory first. Check all saved identities even outside the topic limit.
+  Resolve StreamInfo in batches of 20 with a 30-second timeout. Recheck every five
+  minutes even if inventory fails. Keep live broadcasts through metadata changes. Process the oldest due checks
   first, retry unresolved rows independently and propagate authentication failures.
   Wait for pending streamer checks to settle before reporting recovery in Activity.
   Reuse playback, beacons and pause.
@@ -346,8 +374,9 @@ embed it and run without a build tool/runtime companion. Production builds never
 - Unknown linkage is null and unknown progress has no confirmed timestamp. Infer claims from
   awards only when every benefit has evidence in the drop's time window and no explicit
   account record contradicts it.
-- Special Events (`509663`) and IRL (`509672`) cross categories only with a nonempty enabled
-  actual ACL. Automatic drops need matching category and drops-enabled status; all need live
+- Special Events (`509663`) and IRL (`509672`) can bypass category and Drops status checks
+  only for a channel on the campaign's nonempty enabled ACL. Otherwise automatic Drops
+  require a matching category and Drops-enabled status. All need live
   channels and eligible rewards from selected games, opted-in types or a reward target.
   Offline/ineligible streams yield even at tied fallback priority. Preserve nullable viewer
   counts and the watching row during rebuilds.
@@ -397,8 +426,11 @@ embed it and run without a build tool/runtime companion. Production builds never
   never confirm or estimate minutes, accelerate beacon/progress polling or imply claim success.
   Confirm via PubSub or CurrentDrop, distinguish
   estimates, and recover at 15 unconfirmed estimates. Only currently eligible drop progress
-  suppresses fallback. Failed/unacknowledged beacons invalidate the owned channel's cached
-  address. Three consecutive current-stream watch failures renew the network generation;
+  suppresses fallback. Keep the beacon address in sync across Drops and saved streamer
+  rows for the same broadcaster and broadcast, including when a failed or unacknowledged
+  beacon invalidates it. Before updating either list, take the address from the current
+  matching broadcast. Discard cached addresses carried by incoming metadata.
+  Three consecutive current-stream watch failures renew the network generation;
   successful acknowledgements reset this count. Automatic selection then avoids that stream
   for ten minutes, across the renewal: it ranks the remaining eligible streams normally,
   keeps the current one among equals, and may mine a lower-priority game until the cooldown
@@ -424,13 +456,19 @@ embed it and run without a build tool/runtime companion. Production builds never
   restore them. Retain fresh account claims and issued instance IDs independently, including
   completion backed by an issued instance. Claims clear disputes; runtime evidence never
   changes stored history/archive formats. Disputed live completion cannot stop watching.
+  Cap incoming minutes at the watch requirement before comparing live counters so
+  repeated over-limit reports cannot delay a fresh poll during a dispute.
   Confirmed watch completion is no longer watch-eligible, but remains unclaimed until account
   evidence arrives. The automatic Mining card prefers current eligible Twitch reports;
   reported successor progress may display before prerequisite claim reconciliation, without
   granting watch eligibility. Validate CurrentDrop's returned channel and reject polls older
-  than the current watch, stream/account refresh or accepted progress. Unrelated/regressive
-  progress must not restore an old card; duplicate PubSub progress cannot displace a reported
-  successor or postpone polling. Stream replacements fence old polls even on the same channel.
+  than the current watch, stream/account refresh or accepted progress. Completion on
+  the same watch retires older polls, even for a successor awaiting prerequisite claim
+  evidence. A parallel completion preserves the current reward and its polling cadence.
+  Discard stale replies before changing claim waits, retry timing or Activity.
+  Unrelated or regressive progress must not restore an old card. Duplicate PubSub progress
+  cannot displace a reported successor or postpone polling. Stream replacements fence old
+  polls even on the same channel.
   A null CurrentDrop session or the empty object (explicit null channel/game, empty drop ID,
   zero current/required minutes) is no result; retain validation for malformed nonempty sessions.
   Estimates alone never imply completion or a claim.
@@ -769,20 +807,41 @@ embed it and run without a build tool/runtime companion. Production builds never
   instead of a separate plus button. Keep exact-name/Enter resolution and confirmation before
   saving unknown names; channel search retains its own explicit submit control.
 - Pause is a saved `mining_paused` setting, default false. It gates automatic and manual
-  watch events and progress polling, cancels an in-flight watch and fences late results.
+  watch events and progress polling. Cancel in-flight watches and progress polls on every
+  pause transition. Stale polls cannot affect estimates, retry timing or Activity. Preserve
+  completed session errors and the confirmed reward for a manual watch.
   Inventory refreshes and enabled automatic claims continue. Preserve selected games and the current
   reward; manual timers still expire. The Now mining header becomes Paused with a resume
   action beside the selection mode. Settings save failures must not pretend mining stopped.
-  A saved resume request keeps the card and title paused, with the control busy, until the
-  worker publishes its resumed state. Never combine resumed settings with a paused subtitle.
+  An acknowledged pause freezes the countdown and updates the card, channels and title
+  even if account updates are delayed. Keep the resume control busy and the display paused
+  until the worker publishes its resumed state, including after a quick pause and resume.
+  Track pause transitions in memory so a settings save, an older watch result or an
+  inventory refresh before reselection cannot announce a resumed watch.
   Browser titles show confirmed percentage and game, or Paused/Idle/Disconnected, separated
   from Drops Miner by a hyphen. Never use estimates or invent unknown progress.
-- Mining has a per-account Drops / Watchtime control beside the heading. Keep it compact
-  on phones with a 44px touch target extending beyond the visible switch. Wait for the
-  account publication before switching views. Watchtime shows Now watching and one saved
-  list with live/offline or unknown status. Use the existing channel search and shared
+- Drops and Watchtime are navigation links on Mining. Keep a compact 44px touch target
+  on phones. Opening either tab must preserve settings, manual timers and the current
+  watch. Use `?tab=watchtime` for the saved list and keep the tab across account switches
+  and trips to Mining preferences. Only Mining preferences changes the per-account mode.
+  Keep the idle checkbox beside it and retain its value while disabled in Watchtime mode.
+  Settings responses include the account instance and publication revision on HTTP and
+  IPC. Keep the latest acknowledged settings with the account draft across account switches.
+  Use them for subsequent edits until the feed reaches that revision. Keep the opaque
+  settings revision for conflict checks.
+  Publish the last mode change in `mode_revision` so a round trip between updates also
+  clears obsolete manual actions. Preserve the open streamer picker, query and focus.
+  When returning from preferences or replacing a focused Edit link after a mode update,
+  keep the restored focus visible even in short windows.
+  Show the same current reward or streamer on both tabs using the published account state.
+  During fallback, keep Channels and Up next available on Drops and show Now watching
+  without reward progress. In Watchtime mode, link to Mining preferences from Drops
+  instead of offering manual channel selection. Keep saved-only rows out of Channels.
+  Watchtime manages the single saved list with live/offline or unknown status.
+  Use the existing channel search and shared
   pointer, touch and keyboard ordering controls. Game actions still edit Drops preferences.
-- In Drops mode, show watching information only in Now mining, no status subtitle or Recent activity. Channels
+- In Drops mode, keep watching information in the current watch card and omit the
+  status subtitle and Recent activity. Channels
   and Up next have equal desktop dimensions and internal scrolling; stack on narrow screens and
   preserve access on short windows. Show confirmed values without redundant labels
   or the Watching for this reward caption. Put the current reward's Last confirmed timestamp

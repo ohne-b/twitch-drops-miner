@@ -3,15 +3,13 @@ use super::*;
 impl Mining {
     pub(super) async fn schedule(&mut self, settings: &Settings) {
         let now = Instant::now();
+        self.schedule_streamers(now);
         let wall = Utc::now();
         self.check_progress_refresh(settings, now, wall);
         self.schedule_lookup();
 
         // Claims, progress polls and beacons share a slot. Discovery can run alongside them.
-        if ![JobKind::Claim, JobKind::Watch, JobKind::Poll]
-            .iter()
-            .any(|kind| self.busy.contains(kind))
-        {
+        if self.watch_slot_free() {
             if settings.auto_claim_drops && self.schedule_claim(settings, now, wall).await {
                 return;
             }
@@ -22,10 +20,26 @@ impl Mining {
                 return;
             }
         }
-        if self.schedule_channel_update(now) && !settings.watchtime() {
+        if self.schedule_channel_update(now) {
             return;
         }
         self.schedule_discovery(settings, now).await;
+    }
+
+    fn watch_slot_free(&self) -> bool {
+        ![JobKind::Claim, JobKind::Watch, JobKind::Poll]
+            .iter()
+            .any(|kind| self.busy.contains(kind))
+    }
+
+    pub(super) fn schedule_during_backoff(&mut self, settings: &Settings) {
+        let now = Instant::now();
+        self.schedule_streamers(now);
+        // A directory failure must not starve a saved watch. The usual beacon
+        // interval and the shared claim/watch slot still apply.
+        if self.watch_source == Source::Streamers && self.watch_slot_free() {
+            self.schedule_watch(settings, now);
+        }
     }
 
     fn check_progress_refresh(
@@ -82,7 +96,7 @@ impl Mining {
     }
 
     fn schedule_watch(&mut self, settings: &Settings, now: Instant) -> bool {
-        if !settings.mining_paused
+        if !self.watch_paused(settings)
             && let Some(channel) = self.watching
         {
             if self
@@ -131,18 +145,53 @@ impl Mining {
         false
     }
 
-    fn schedule_channel_update(&mut self, now: Instant) -> bool {
-        let watchtime = self.mode == MiningMode::Watchtime;
-        // PubSub can miss transitions during reconnects. Neither inventory
-        // availability nor successful beacon delivery proves a stream is live.
-        if watchtime && now >= self.next_streamer_check {
+    fn schedule_streamers(&mut self, now: Instant) {
+        // Live checks and directory discovery must make progress independently.
+        if now >= self.next_streamer_check {
             self.next_streamer_check = now + STREAMER_CHECK_INTERVAL;
-            for channel in &self.channels {
-                self.refresh_channels
+            for channel in &self.streamers {
+                self.refresh_streamers
                     .entry(channel.identity.id)
                     .or_insert(now);
             }
         }
+        if self.busy.contains(&JobKind::Streamers) || self.refresh_streamers.is_empty() {
+            return;
+        }
+        let mut updates: Vec<_> = self
+            .streamers
+            .iter()
+            .filter(|c| {
+                self.refresh_streamers
+                    .get(&c.identity.id)
+                    .is_some_and(|at| now >= *at)
+            })
+            .collect();
+        if updates.is_empty() {
+            return;
+        }
+        // Stable ties retain saved order, and retries wait behind older checks.
+        updates.sort_by_key(|c| self.refresh_streamers[&c.identity.id]);
+        let updates: Vec<_> = updates
+            .into_iter()
+            .take(crate::twitch::channels::STREAMER_BATCH)
+            .cloned()
+            .collect();
+        let client = self.client.clone();
+        self.spawn(JobKind::Streamers, async move {
+            let result =
+                tokio::time::timeout(Duration::from_secs(30), client.streamer_updates(&updates))
+                    .await
+                    .unwrap_or(Err(TwitchError::Network));
+            Job::Streamers {
+                ids: updates.iter().map(|c| c.identity.id).collect(),
+                requested_at: now,
+                result,
+            }
+        });
+    }
+
+    fn schedule_channel_update(&mut self, now: Instant) -> bool {
         if self.busy.contains(&JobKind::Update) || self.refresh_channels.is_empty() {
             return false;
         }
@@ -162,29 +211,9 @@ impl Mining {
             })
             .cloned()
             .collect();
-        if watchtime {
-            // Stable ties retain saved order. A slow failing batch must not jump
-            // ahead of identities that have yet to receive their first lookup.
-            updates.sort_by_key(|c| self.refresh_channels[&c.identity.id]);
-            updates.truncate(crate::twitch::channels::STREAMER_BATCH);
-        }
         if !updates.is_empty() {
             let client = self.client.clone();
             self.spawn(JobKind::Update, async move {
-                let mut updates = updates;
-                if watchtime {
-                    let result = tokio::time::timeout(
-                        Duration::from_secs(30),
-                        client.streamer_updates(&updates),
-                    )
-                    .await
-                    .unwrap_or(Err(TwitchError::Network));
-                    return Job::Streamers {
-                        ids: updates.iter().map(|c| c.identity.id).collect(),
-                        requested_at: now,
-                        result,
-                    };
-                }
                 let requested_at = Instant::now();
                 let result = if manual_update.is_some() {
                     client.update_manual_channel(&mut updates[0]).await
@@ -233,13 +262,14 @@ impl Mining {
             let client = self.client.clone();
             let campaigns = self.campaigns.clone();
             let settings = settings.clone();
+            let pinned = self
+                .manual
+                .map(|manual| manual.channel)
+                .or(self.watching.filter(|_| self.watch_source == Source::Drops));
             let current = self
                 .channels
                 .iter()
-                .find(|c| {
-                    Some(c.identity.id)
-                        == self.watching.or(self.manual.map(|manual| manual.channel))
-                })
+                .find(|c| Some(c.identity.id) == pinned)
                 .cloned();
             self.app.status(message("gui.status.gathering", &[])).await;
             self.spawn(JobKind::Channels, async move {

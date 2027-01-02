@@ -18,9 +18,11 @@ use wiremock::{
 mod auto_claim;
 mod claims;
 mod cooldowns;
+mod fallback;
 mod inventory;
 mod lifecycle;
 mod manual;
+mod overlap;
 mod playback;
 mod progress;
 mod receipts;

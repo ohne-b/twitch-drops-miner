@@ -57,6 +57,12 @@ pub struct Publication<'a> {
     owner: &'a PublishedState,
 }
 
+impl Publication<'_> {
+    pub(super) fn next_revision(&self) -> u64 {
+        *self.owner.changed.borrow() + 1
+    }
+}
+
 impl Deref for Publication<'_> {
     type Target = Snapshot;
     fn deref(&self) -> &Self::Target {
@@ -73,10 +79,8 @@ impl Drop for Publication<'_> {
         self.value.protocol = PROTOCOL;
         self.value.instance.clone_from(&self.owner.instance);
         self.value.account_id.clone_from(&self.owner.account_id);
-        self.owner.changed.send_modify(|revision| {
-            *revision += 1;
-            self.value.revision = *revision;
-        });
+        self.value.revision = self.next_revision();
+        self.owner.changed.send_replace(self.value.revision);
     }
 }
 
