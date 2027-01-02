@@ -330,6 +330,10 @@ pub struct ChannelIdentity {
 }
 
 impl ChannelIdentity {
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.id == other.id && self.login.eq_ignore_ascii_case(&other.login)
+    }
+
     pub fn parse(value: &Value) -> Result<Self, InvalidData> {
         let login = text(value, "login").or_else(|_| text(value, "name"))?;
         Ok(Self {

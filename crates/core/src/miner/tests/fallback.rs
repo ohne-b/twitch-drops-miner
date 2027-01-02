@@ -292,6 +292,27 @@ async fn saved_stream_going_live_after_empty_discovery_returns_to_verified_drops
 }
 
 #[tokio::test]
+async fn stale_directory_login_cannot_block_saved_stream_rediscovery() {
+    for (login, rediscover) in [("oldlogin", true), ("StReAmEr", false)] {
+        let server = MockServer::start().await;
+        let (_dir, mut miner, _, mut pool) = miner(&server).await;
+        let settings = with_streamers(&mut miner, &pool).await;
+        let mut live = miner.streamers[1].clone();
+        live.game = miner.channels[0].game.clone();
+        miner.channels[0].identity.login = login.into();
+        miner.event(Event::Offline(10)).await.unwrap();
+        miner.event(Event::StreamUp(10)).await.unwrap();
+        miner.channels_dirty = false;
+        let at = miner.refresh_streamers[&10];
+        miner.update_channels(vec![live], at, Source::Streamers, &settings);
+        miner.reselect(&settings).await;
+        assert_eq!(miner.watching, Some(20));
+        assert_eq!(miner.channels_dirty, rediscover, "login={login}");
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
 async fn saved_category_changes_only_rediscover_new_drops_candidates() {
     let server = MockServer::start().await;
     let (_dir, mut miner, _, mut pool) = miner(&server).await;

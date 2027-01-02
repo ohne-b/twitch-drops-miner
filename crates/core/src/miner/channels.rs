@@ -256,19 +256,21 @@ impl Mining {
         self.publish = true;
     }
 
-    // Listed broadcasters get a direct eligibility refresh. For a saved-only
-    // broadcast, ask the directory to verify Drops before changing the watch.
+    // A direct refresh checks the listed login. If it is missing or outdated,
+    // ask the directory to verify Drops before changing the watch.
     fn needs_directory_check(&self, updates: &[Channel], settings: &Settings) -> bool {
         let now = Utc::now();
         updates.iter().any(|channel| {
-            let id = channel.identity.id;
             channel.online()
                 && self.streamers.iter().any(|saved| {
-                    saved.identity.id == id
+                    saved.identity.matches(&channel.identity)
                         && (saved.broadcast_id != channel.broadcast_id
                             || saved.game_id() != channel.game_id())
                 })
-                && !self.channels.iter().any(|c| c.identity.id == id)
+                && !self
+                    .channels
+                    .iter()
+                    .any(|c| c.identity.matches(&channel.identity))
                 && self.campaigns.iter().any(|campaign| {
                     campaign.channel_eligible(channel, channel.game.is_none())
                         && campaign.can_mine(settings, now)
@@ -355,12 +357,7 @@ impl Mining {
             return true;
         }
         let id = incoming.identity.id;
-        let same_identity = |c: &&mut Channel| {
-            c.identity.id == id
-                && c.identity
-                    .login
-                    .eq_ignore_ascii_case(&incoming.identity.login)
-        };
+        let same_identity = |c: &&mut Channel| c.identity.matches(&incoming.identity);
         let key = broadcast_key(incoming);
         let saved = self.streamers.iter_mut().find(same_identity);
         if let Some(check) = self.broadcast_checks.get_mut(&key) {
