@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import fixture from './fixture.json' with { type: 'json' };
 import { safeUrl, movePriority } from '../src/shared/lib/api';
-import { initialState, reducer } from '../src/app/reducer';
+import { latestSettings } from '../src/app/useAutosave';
 import { matchesCampaign, campaignOrder } from '../src/features/campaigns/Campaigns';
 import { plainText, translator } from '../src/shared/lib/i18n';
 import { groupHistory, matchesHistory, historyOrder } from '../src/features/campaigns/History';
@@ -15,60 +15,35 @@ const snapshot: Snapshot = {
     progress_time_format: 'minutes',
   },
 };
-it('waits for the worker publication when a mode change response arrives first', () => {
-  const current = reducer(initialState, {
-    type: 'snapshot',
-    value: { ...snapshot, protocol: 2, instance: 'miner', revision: 1 },
-  });
-  const saved = { ...snapshot.settings, mining_mode: 'watchtime' as const, revision: 'new' };
-  const reply = reducer(current, {
-    type: 'settings',
-    value: { settings: saved, instance: 'miner', revision: 2 },
-  });
-  expect(reply.data).toBe(current.data);
-  expect(reply.acknowledged?.settings).toBe(saved);
-  const published = reducer(reply, {
-    type: 'patch',
-    value: {
-      protocol: 2,
-      instance: 'miner',
-      base_revision: 1,
-      revision: 2,
-      changes: { settings: saved, current_drop: null, channels: [] },
-    },
-  });
-  expect(published.data?.settings.mining_mode).toBe('watchtime');
-  expect(published.acknowledged).toBeUndefined();
-  expect(published.data?.current_drop).toBeNull();
-  expect(published.data?.channels).toEqual([]);
+it('uses a saved mode in the editor without replacing the current watch', () => {
+  const published = { ...snapshot, instance: 'miner', revision: 1 };
+  const settings = { ...snapshot.settings, mining_mode: 'watchtime' as const, revision: 'new' };
+  const saved = { settings, instance: 'miner', revision: 2 };
+  const editor = latestSettings(published, saved);
+  expect(editor.settings).toBe(settings);
+  expect(editor).not.toHaveProperty('current_drop');
+  expect(published.settings.mining_mode).toBe('drops');
+  expect(published.current_drop).not.toBeNull();
+  const updated = { ...saved, settings: { ...settings, games_available: ['Rust'] } };
+  expect(latestSettings(updated, editor).settings).toBe(updated.settings);
 });
+
 it('orders saved preferences and account publications within one miner instance', () => {
-  const initial = { ...snapshot, protocol: 2, instance: 'miner', revision: 1 };
+  const initial = { ...snapshot, instance: 'miner', revision: 1 };
   const first = { ...snapshot.settings, auto_claim_drops: false, revision: 'one' };
   const second = { ...first, mining_mode: 'watchtime' as const, revision: 'two' };
-  const current = reducer(initialState, { type: 'snapshot', value: initial });
   const edit = { settings: first, instance: 'miner', revision: 2 };
   const change = { settings: second, instance: 'miner', revision: 4 };
-  const edited = reducer(current, { type: 'settings', value: edit });
-  const switched = reducer(edited, { type: 'settings', value: change });
-  expect(reducer(switched, { type: 'settings', value: edit })).toBe(switched);
-  const intermediate = reducer(switched, {
-    type: 'snapshot',
-    value: { ...initial, revision: 2, settings: first },
-  });
-  expect(intermediate.acknowledged?.settings).toBe(second);
-  const remote = reducer(intermediate, {
-    type: 'snapshot',
-    value: { ...initial, revision: 5, settings: { ...first, revision: 'remote' } },
-  });
-  expect(remote.acknowledged).toBeUndefined();
-  expect(reducer(remote, { type: 'settings', value: change })).toBe(remote);
-  const restarted = reducer(switched, {
-    type: 'snapshot',
-    value: { ...initial, instance: 'new-process' },
-  });
-  expect(restarted.acknowledged).toBeUndefined();
-  expect(reducer(restarted, { type: 'settings', value: change })).toBe(restarted);
+  const edited = latestSettings(initial, edit);
+  const switched = latestSettings(edited, change);
+  expect(latestSettings(switched, edit).settings).toBe(second);
+  expect(latestSettings({ ...initial, revision: 2, settings: first }, switched).settings).toBe(
+    second,
+  );
+  const remote = { ...initial, revision: 5, settings: { ...first, revision: 'remote' } };
+  expect(latestSettings(remote, switched).settings).toBe(remote.settings);
+  const restarted = { ...initial, instance: 'new-process' };
+  expect(latestSettings(restarted, switched).settings).toBe(restarted.settings);
 });
 it('orders active confirmed progress before other available campaigns', () => {
   const progress = snapshot.campaigns[0]!;

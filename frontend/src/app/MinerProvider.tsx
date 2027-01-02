@@ -40,13 +40,7 @@ export function MinerProvider({
   const request = useMemo(() => accountRequest(accountId), [accountId]);
   const [state, dispatch] = useReducer(reducer, initialState);
   const transport = useRef<Subscription | null>(null);
-  const autosave = useAutosave(
-    state.acknowledged?.settings ?? state.data?.settings,
-    state.hydrated,
-    (value) => dispatch({ type: 'settings', value }),
-    request,
-    accountId ?? 'none',
-  );
+  const autosave = useAutosave(state.data, state.hydrated, request, accountId ?? 'none');
   const countdown = useProgressCountdown(state.data, state.hydrated);
   useEffect(() => {
     if (state.resync) transport.current?.resync();

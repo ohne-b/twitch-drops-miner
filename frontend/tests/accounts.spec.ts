@@ -1,4 +1,5 @@
 import { test, expect, type Page, type APIRequestContext } from '@playwright/test';
+import { delayUpdates, savePreference } from './delayedUpdates';
 import AxeBuilder from '@axe-core/playwright';
 import fixture from './fixture.json' with { type: 'json' };
 import type { AccountsOverview } from '../src/app/accounts';
@@ -333,6 +334,54 @@ test('switching accounts preserves each mining mode and streamer list', async ({
     mining_mode: 'watchtime',
     streamers_to_watch: [streamer],
   });
+});
+
+test('a streamer save that finishes after returning to an account stays applied', async ({
+  page,
+  request,
+}) => {
+  await seed(request, 1);
+  const streamers = ['Northwind', 'Harbor', 'Pinecrest'].map((name, index) => ({
+    id: index + 1,
+    login: name.toLowerCase(),
+    name,
+  }));
+  expect(
+    (
+      await request.post('/api/accounts/primary/settings', {
+        headers,
+        data: { streamers_to_watch: streamers },
+      })
+    ).ok(),
+  ).toBe(true);
+  const updates = await delayUpdates(page, '/?tab=watchtime');
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const path = '**/api/accounts/primary/settings';
+  await page.route(path, async (route) => {
+    if (route.request().method() === 'POST') await hold;
+    await route.continue();
+  });
+  const started = page.waitForRequest(path);
+  const remove = (name: string) =>
+    page.getByRole('button', { name: 'Remove ' + name, exact: true });
+  await remove('Harbor').click();
+  await started;
+  await switchTo(page, 'Account 2');
+  await expect(page.getByText('No streamers added yet.')).toBeVisible();
+  await switchTo(page, 'Twitch 123456');
+  await expect.poll(updates.upgrades).toBe(2);
+  const pause = page.getByRole('button', { name: 'Pause mining', exact: true });
+  await expect(pause).toBeDisabled();
+  await savePreference(page, async () => release());
+  await expect(pause).toBeEnabled();
+  await expect(remove('Harbor')).toHaveCount(0);
+  await savePreference(page, () => remove('Pinecrest').click());
+  updates.release();
+  expect((await settings(request, 'primary')).streamers_to_watch).toEqual([streamers[0]]);
+  expect((await settings(request, second)).streamers_to_watch).toEqual([]);
 });
 
 test('mobile account switching restores the content and campaign list scroll positions', async ({
