@@ -194,8 +194,8 @@ embed it and run without a build tool/runtime companion. Production builds never
 - Bulk pause/resume and preference copying capture target IDs and settings revisions. Apply
   each independently and report partial failures. Copy games/order, priority, automatic reward
   rules, insufficient-time skipping, ignores and reward types. Copying auto-claim is explicit.
-  Do not copy pause, mining mode, saved streamers, reward targets, manual selection,
-  credentials, history, display filters, Connection or Telegram settings.
+  Do not copy pause, mining mode, Watchtime fallback, saved streamers, reward targets,
+  manual selection, credentials, history, display filters, Connection or Telegram settings.
 - One Telegram bot handles all accounts. `/accounts` offers an owner-only paginated selector,
   independent of the viewed UI account; existing commands target that saved selection. Inline
   selections require a fresh issued nonce, matching private owner and bot identity and a valid
@@ -235,13 +235,15 @@ embed it and run without a build tool/runtime companion. Production builds never
 
 ## Mining contracts
 
-- Each account saves `mining_mode` and `streamers_to_watch` independently of game and
-  reward preferences. Default new profiles and missing modes to `hybrid`. Preserve
-  explicit `drops` and `watchtime` choices and both ordered lists.
-  Hybrid uses the normal Drops policy, including Smart priority, starred rewards
-  and manual selection. An offline manual selection still waits. With no eligible
-  live Drops channel, use the saved Watchtime order and return to Drops as soon as
-  a live match is known. Keep Up next, inventory, claims and discovery running.
+- Each account saves `mining_mode` (default `drops` or explicit `watchtime`),
+  `watchtime_fallback` (default true) and `streamers_to_watch` independently of game
+  and reward preferences. Load the early saved `hybrid` value as Drops with fallback.
+  Preserve both ordered lists. In Drops mode, keep Smart priority, starred rewards
+  and manual selection. An offline manual selection still waits. With fallback enabled
+  and no eligible live Drops channel, use the saved Watchtime order and return to Drops
+  as soon as a live match is known. Keep Up next, inventory, claims and discovery running.
+  Changing the preference preserves manual watches and pending lookups. Disabling it
+  stops fallback and saved streamer checks in Drops mode. Watchtime ignores this setting.
   A change of role on the same broadcast fences old progress polls and clears
   progress and claim waits. Honor in-flight beacon acknowledgements on that broadcast.
   A replacement broadcast starts fresh even if the broadcaster ID is unchanged.
@@ -249,23 +251,22 @@ embed it and run without a build tool/runtime companion. Production builds never
   in list order, regardless of inventory, game or Drops support. Switch as soon as a higher
   priority goes live, subject to normal failed-stream cooldowns. Wait if none are live.
   Changing the saved mode ends pending and active manual selections. Returning to Drops
-  or Hybrid restores game-based discovery. Carry an in-memory mode revision through saves, manual commands,
+  restores game-based discovery. Carry an in-memory mode revision through saves, manual commands,
   publication and network renewal so even a coalesced round trip ends prior selections.
   Cancel obsolete channel reads and progress polls on mode changes. Saved-list edits
   cancel only saved streamer reads. Discard late results, preserving accepted claims.
 - Save only bounded, unique Twitch IDs, logins and display names from search, up to the
   existing 199-channel limit. Check IDs on live resolution so a reassigned login cannot
-  redirect a watch. Subscribe to saved channels including offline ones. Hybrid keeps
-  separate live checks so streamer lookups never grant Drops eligibility or block discovery.
+  redirect a watch. When using the saved list, subscribe to offline channels too.
+  Keep live checks separate so streamer lookups never grant Drops eligibility or block discovery.
   Match saved checks by ID and case-insensitive login so an obsolete login cannot hide a
   renamed broadcaster. Order evidence by request time. Preserve newer offline events and
   broadcast IDs through outstanding directory and manual lookups even after list edits.
   Recheck Drops eligibility when a saved check finds a new broadcast.
   Deduplicate IDs and cap subscriptions and published rows at 199, keeping the active
   watch and ranked directory first. Check all saved identities even outside the topic limit.
-  Resolve StreamInfo
-  in batches of 20 with a 30-second timeout. Recheck every five minutes even if inventory
-  fails. Keep live broadcasts through metadata changes. Process the oldest due checks
+  Resolve StreamInfo in batches of 20 with a 30-second timeout. Recheck every five
+  minutes even if inventory fails. Keep live broadcasts through metadata changes. Process the oldest due checks
   first, retry unresolved rows independently and propagate authentication failures.
   Wait for pending streamer checks to settle before reporting recovery in Activity.
   Reuse playback, beacons and pause.
@@ -793,15 +794,17 @@ embed it and run without a build tool/runtime companion. Production builds never
   worker publishes its resumed state. Never combine resumed settings with a paused subtitle.
   Browser titles show confirmed percentage and game, or Paused/Idle/Disconnected, separated
   from Drops Miner by a hyphen. Never use estimates or invent unknown progress.
-- Mining has a per-account Hybrid / Drops / Watchtime control beside the heading. Keep it compact
+- Mining has a per-account Drops / Watchtime control beside the heading. Keep it compact
   on phones with a 44px touch target extending beyond the visible switch. Wait for the
-  account publication before switching views. Hybrid shares the Drops workspace and
-  switches between Channels and Streamers in one panel. Keep saved-only rows out of
-  Channels and manual channel ID selection. Show Now watching without reward progress
-  during fallback. Watchtime shows Now watching and one saved
-  list with live/offline or unknown status. Use the existing channel search and shared
+  account publication before switching views. Put the fallback checkbox and help in
+  Mining preferences. Manage the single saved list in Watchtime. During fallback,
+  keep Drops selected with Channels and Up next visible. Show Now watching without
+  reward progress. Keep saved-only rows out of Channels and manual channel ID selection.
+  Watchtime shows Now watching and one saved list with live/offline or unknown status.
+  Use the existing channel search and shared
   pointer, touch and keyboard ordering controls. Game actions still edit Drops preferences.
-- In Drops mode, show watching information only in Now mining, no status subtitle or Recent activity. Channels
+- In Drops mode, keep watching information in the current watch card and omit the
+  status subtitle and Recent activity. Channels
   and Up next have equal desktop dimensions and internal scrolling; stack on narrow screens and
   preserve access on short windows. Show confirmed values without redundant labels
   or the Watching for this reward caption. Put the current reward's Last confirmed timestamp
