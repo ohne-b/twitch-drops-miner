@@ -239,23 +239,24 @@ impl Mining {
                 .watching
                 .and_then(|channel| self.reported_drop(id, channel, settings));
             let blocked = reported.is_some_and(|(c, d)| !c.prerequisites_met(d));
-            let predecessor = self.last_progress.as_ref().is_some_and(|(current, _)| {
-                self.watching
-                    .and_then(|channel| self.reported_drop(current, channel, settings))
-                    .is_some_and(|(c, d)| c.is_prerequisite(id, d))
-            });
-            // PubSub has no channel/request ordering; a predecessor cannot displace
-            // the successor already reported for this watch. Still retain its minutes.
-            if !predecessor
-                && (reported.is_some() && (advanced || self.last_progress.is_none())
-                    || completed
-                        && eligible
-                        && self
-                            .last_progress
-                            .as_ref()
-                            .is_none_or(|(previous, _)| previous == id))
-            {
-                self.last_progress = Some((id.to_owned(), Instant::now()));
+            let new_report = reported.is_some() && (advanced || self.last_progress.is_none());
+            let completed_here = completed && eligible;
+            // A parallel reward can finish without replacing the displayed reward
+            // or postponing its next poll. Older replies are still obsolete.
+            if new_report || completed_here {
+                self.progress_updated = Instant::now();
+                let keep_current = self.last_progress.as_ref().is_some_and(|(current, _)| {
+                    if completed_here {
+                        return current != id;
+                    }
+                    // A late predecessor report cannot displace its successor.
+                    self.watching
+                        .and_then(|channel| self.reported_drop(current, channel, settings))
+                        .is_some_and(|(c, d)| c.is_prerequisite(id, d))
+                });
+                if !keep_current {
+                    self.last_progress = Some((id.to_owned(), self.progress_updated));
+                }
             }
             if completed || blocked || disputed {
                 self.request_progress_refresh();
@@ -526,10 +527,7 @@ impl Mining {
             || requested_at < self.watch_started
             || requested_at < self.progress_started
             || requested_at < self.last_inventory
-            || self
-                .last_progress
-                .as_ref()
-                .is_some_and(|(_, at)| *at > requested_at)
+            || requested_at < self.progress_updated
             || self
                 .channel_events
                 .get(&channel)

@@ -460,8 +460,10 @@ embed it and run without a build tool/runtime companion. Production builds never
   evidence arrives. The automatic Mining card prefers current eligible Twitch reports;
   reported successor progress may display before prerequisite claim reconciliation, without
   granting watch eligibility. Validate CurrentDrop's returned channel and reject polls older
-  than the current watch, stream/account refresh or accepted progress. Discard these
-  replies before changing claim waits, retry timing or Activity. Unrelated/regressive
+  than the current watch, stream/account refresh or accepted progress. Completing another
+  eligible reward on the same watch retires older polls without changing the displayed
+  reward or its polling cadence. Discard stale replies before changing claim waits,
+  retry timing or Activity. Unrelated/regressive
   progress must not restore an old card; duplicate PubSub progress cannot displace a reported
   successor or postpone polling. Stream replacements fence old polls even on the same channel.
   A null CurrentDrop session or the empty object (explicit null channel/game, empty drop ID,
