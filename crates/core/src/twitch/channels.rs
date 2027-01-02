@@ -766,7 +766,7 @@ mod tests {
     }
 
     #[test]
-    fn hybrid_prefers_drops_and_respects_manual_waits_and_saved_identity() {
+    fn watchtime_fallback_respects_drops_manual_waits_and_saved_identity() {
         let now = Utc::now();
         let mut channels = vec![channel(1), channel(2)];
         let campaign = Campaign::parse(&campaign_json("rust"), &HashMap::new(), now).unwrap();
@@ -790,9 +790,9 @@ mod tests {
         channels[0].broadcast_id = None;
         assert_eq!(choose(&channels, &settings, None), Some(2));
         assert_eq!(choose(&channels, &settings, Some(1)), None);
-        settings.mining_mode = crate::config::MiningMode::Drops;
+        settings.watchtime_fallback = false;
         assert_eq!(choose(&channels, &settings, None), None);
-        settings.mining_mode = crate::config::MiningMode::Hybrid;
+        settings.watchtime_fallback = true;
         channels[1].identity.login = "reassigned".into();
         assert_eq!(choose(&channels, &settings, None), None);
     }

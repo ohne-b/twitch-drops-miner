@@ -11,7 +11,6 @@ use serde_json::{Value, json};
 use tokio::{sync::mpsc, task::JoinHandle};
 
 use crate::{
-    config::MiningMode,
     domain::{Channel, Game},
     dto::{HistoryEntry, Login, ManualMode, MiningState, MiningStatus, OAuthCode, Snapshot},
     twitch::channels::select_channel,
@@ -266,7 +265,7 @@ pub async fn pending_workers(app: &Arc<App>) {
 fn watchtime(state: &mut Snapshot) {
     let settings = &state.settings.values;
     let channels: Vec<_> = settings
-        .streamers_to_watch
+        .saved_streamers()
         .iter()
         .cloned()
         .map(|streamer| {
@@ -443,13 +442,12 @@ async fn commands(
             Command::SettingsChanged => {
                 let mut state = app.snapshot.write().await;
                 let settings = &state.settings.values;
-                let fallback = settings.mining_mode == MiningMode::Hybrid
-                    && !state.manual_mode.active
+                let idle = !state.manual_mode.active
                     && settings.games_to_watch.is_empty()
                     && settings.reward_target.is_none()
                     && !settings.auto_mine_badges
                     && !settings.auto_mine_emotes;
-                if settings.watchtime() || fallback {
+                if settings.watchtime() || idle {
                     manual_until = None;
                     in_watchtime = true;
                     watchtime(&mut state);

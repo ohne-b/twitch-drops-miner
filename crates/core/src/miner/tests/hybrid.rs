@@ -179,19 +179,18 @@ async fn full_directory_preserves_the_active_streamer_and_the_subscription_bound
 }
 
 #[tokio::test]
-async fn renewal_restores_manual_selection_in_both_drops_capable_modes() {
-    for mode in [MiningMode::Hybrid, MiningMode::Drops] {
+async fn renewal_restores_manual_selection_with_or_without_fallback() {
+    for watchtime_fallback in [true, false] {
         let server = MockServer::start().await;
         let (_dir, mut miner, _, mut pool) = miner(&server).await;
         let settings = Settings {
-            mining_mode: mode,
+            watchtime_fallback,
             ..Settings::default()
         };
-        miner.mode = mode;
         miner.manual = Some(ManualSelection::new(10, Some(Duration::from_secs(60))));
         miner.manual_pending = Some("first".into());
         let saved = miner.resume();
-        miner.mode = MiningMode::default();
+        miner.mode = MiningMode::Watchtime;
         miner.channels.clear();
         miner.restore(&saved);
         miner.sync_channel_source(&settings, &pool);
