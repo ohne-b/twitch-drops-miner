@@ -1,6 +1,42 @@
 use super::*;
 
 #[tokio::test]
+async fn poll_from_before_a_mode_round_trip_cannot_stall_a_drop() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = select(&mut miner).await;
+    miner.campaigns[0].drops[0].estimated_minutes = MAX_ESTIMATED_MINUTES - 1;
+    miner.spawn(
+        JobKind::Poll,
+        std::future::ready(Job::Poll {
+            channel: 10,
+            requested_at: Instant::now(),
+            result: Ok(None),
+        }),
+    );
+
+    // Both saves can finish before the worker processes either notification.
+    let watchtime = settings
+        .patched(&json!({"mining_mode":"watchtime"}))
+        .unwrap();
+    let drops = watchtime.patched(&json!({"mining_mode":"drops"})).unwrap();
+    miner.app.change_settings(|_| Ok(watchtime)).await.unwrap();
+    miner
+        .app
+        .change_settings(|_| Ok(drops.clone()))
+        .await
+        .unwrap();
+    finish_job(&mut miner, &pool).await;
+    assert_eq!(
+        miner.campaigns[0].drops[0].estimated_minutes,
+        MAX_ESTIMATED_MINUTES - 1
+    );
+    assert!(miner.campaigns[0].can_mine(&drops, Utc::now()));
+    assert!(!miner.refresh);
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn pause_releases_the_poll_slot_without_losing_a_manual_reward() {
     let server = MockServer::start().await;
     for coalesced in [false, true] {

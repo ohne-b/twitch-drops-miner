@@ -520,6 +520,7 @@ impl Mining {
     ) -> bool {
         if self.watch_source == Source::Streamers
             || settings.watchtime()
+            || self.seen.mode_revision != settings.mode_revision
             || self.watch_paused(settings)
             || self.watching != Some(channel)
             || requested_at < self.watch_started
