@@ -262,6 +262,74 @@ async fn stale_saved_login_cannot_suppress_a_renamed_live_channel() {
 }
 
 #[tokio::test]
+async fn old_login_refresh_cannot_erase_a_renamed_directory_match() {
+    for directory_first in [true, false] {
+        for (old, new, renamed) in [
+            ("oldlogin", "streamer", true),
+            ("StReAmEr", "streamer", false),
+            ("Unlisted", "unlisted", false),
+        ] {
+            let server = MockServer::start().await;
+            let (_dir, mut miner, _, mut pool) = miner(&server).await;
+            let settings = with_streamers(&mut miner, &pool).await;
+            let mut live = miner.channels[0].clone();
+            live.broadcast_id = Some("new-live".into());
+            live.identity.login = new.into();
+            miner.channels[0].identity.login = old.into();
+            miner.event(Event::Offline(10)).await.unwrap();
+            miner.event(Event::StreamUp(10)).await.unwrap();
+            miner.reselect(&settings).await;
+            assert_eq!(miner.watching, Some(20));
+
+            let directory = Job::Channels {
+                requested_at: Instant::now(),
+                result: Ok(vec![live]),
+            };
+            let update = Job::Update {
+                requested_at: miner.refresh_channels[&10],
+                result: Ok(miner.channels.clone()),
+            };
+            for job in if directory_first {
+                [directory, update]
+            } else {
+                [update, directory]
+            } {
+                miner.complete(job, &pool).await.unwrap();
+                miner.reselect(&settings).await;
+            }
+            assert_eq!(
+                miner.watching,
+                Some(if renamed { 10 } else { 20 }),
+                "{old} -> {new}, directory_first={directory_first}"
+            );
+            assert_eq!(miner.watch_source == Source::Drops, renamed);
+            assert_eq!(miner.active_drop(&settings, Utc::now()).is_some(), renamed);
+            assert!(miner.refresh_channels.is_empty());
+            pool.close().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn obsolete_refresh_preserves_pending_work_for_the_current_login() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = with_streamers(&mut miner, &pool).await;
+    let mut obsolete = Channel::offline(miner.channels[0].identity.clone(), false);
+    obsolete.identity.login = "oldlogin".into();
+    let started = miner.watch_started;
+    let now = Instant::now();
+    miner.refresh_channels.insert(10, now);
+    miner.update_channels(vec![obsolete], now, Source::Drops, &settings);
+    miner.reselect(&settings).await;
+    assert_eq!(miner.refresh_channels.get(&10), Some(&now));
+    assert_eq!(miner.watch_started, started);
+    assert_eq!(miner.watching, Some(10));
+    assert_eq!(miner.channels[0].identity.login, "streamer");
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn empty_directory_cannot_erase_a_newer_stream_up_or_its_eligibility_check() {
     for directory_first in [true, false] {
         let server = MockServer::start().await;

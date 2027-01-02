@@ -244,6 +244,13 @@ impl Mining {
         source: Source,
         settings: &Settings,
     ) {
+        // A directory or manual lookup can replace a login while its refresh
+        // is in flight. Discard that result before touching either list or timer.
+        let current = match source {
+            Source::Drops => &self.channels,
+            Source::Streamers => &self.streamers,
+        };
+        updated.retain(|row| current.iter().any(|c| c.identity.matches(&row.identity)));
         self.preserve_channel_events(&mut updated, requested_at, source);
         if source == Source::Streamers && !settings.watchtime() && !self.channels_dirty {
             self.channels_dirty = self.needs_directory_check(&updated, settings);
@@ -257,14 +264,22 @@ impl Mining {
             if refresh.get(&id).is_some_and(|due| *due <= requested_at) {
                 refresh.remove(&id);
             }
-            if let Some(current) = channels.iter_mut().find(|c| c.identity.id == id) {
-                *current = channel;
-                if source == Source::Drops {
+            if source == Source::Drops {
+                if channel.online() {
                     self.channel_events
                         .entry(id)
                         .and_modify(|at| *at = (*at).max(requested_at))
                         .or_insert(requested_at);
+                } else {
+                    // A missing login can mean a rename. Fence older results for
+                    // that login only, even when it isn't on the saved list.
+                    self.broadcast_checks
+                        .entry(broadcast_key(&channel))
+                        .or_insert_with(|| BroadcastCheck::new(&channel, requested_at));
                 }
+            }
+            if let Some(current) = channels.iter_mut().find(|c| c.identity.id == id) {
+                *current = channel;
             }
         }
         self.publish = true;
@@ -344,6 +359,13 @@ impl Mining {
                 continue;
             }
             let Some(current) = current else { continue };
+            if source == Source::Drops
+                && channel.online()
+                && !current.identity.matches(&channel.identity)
+            {
+                // This verified rename supersedes the refresh for the old login.
+                self.refresh_channels.remove(&id);
+            }
             if channel.online()
                 && self
                     .viewer_events

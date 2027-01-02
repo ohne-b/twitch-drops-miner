@@ -259,8 +259,10 @@ embed it and run without a build tool/runtime companion. Production builds never
   existing 199-channel limit. Check IDs on live resolution so a reassigned login cannot
   redirect a watch. When using the saved list, subscribe to offline channels too.
   Keep live checks separate so streamer lookups never grant Drops eligibility or block discovery.
-  Match saved checks and directory entries by ID and case-insensitive login. Rediscover a
-  potential match when the directory still has its old login.
+  Match refreshes by ID and case-insensitive login. Rediscover a potential match when
+  the directory still has its old login. Discard obsolete refreshes before changing
+  either list or clearing pending checks. A missing login rules out only that login,
+  while PubSub offline events apply to the broadcaster ID.
   Order evidence by request time. Preserve newer offline events,
   broadcasts and games through outstanding directory and manual lookups even after list edits.
   An older directory that omits a channel cannot discard its newer verification or pending
