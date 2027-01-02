@@ -308,6 +308,9 @@ pub struct Snapshot {
     pub instance: String,
     #[serde(default)]
     pub revision: u64,
+    /// Account publication in which the saved mining mode last changed.
+    #[serde(default)]
+    pub mode_revision: u64,
     #[serde(default)]
     pub history_revision: u64,
     #[serde(default)]

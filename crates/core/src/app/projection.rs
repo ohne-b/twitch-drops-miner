@@ -48,6 +48,7 @@ changes! {
     wanted_items: Vec<WantedGame>,
     inventory_status: InventoryStatus,
     inventory_refresh: InventoryRefresh,
+    mode_revision: u64,
     history_revision: u64,
     history_clear_revision: u64,
 }

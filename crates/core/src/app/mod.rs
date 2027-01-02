@@ -342,6 +342,7 @@ impl Application {
             .map_err(|_| AppError::Unavailable)?;
         *self.settings.write().await = next.clone();
         let mut state = self.snapshot.write().await;
+        let publication = state.next_revision();
         let previous = &state.settings.values;
         let switching = previous.mining_mode != next.mining_mode;
         let edited = previous.saved_streamers() != next.saved_streamers();
@@ -349,6 +350,7 @@ impl Application {
             // Publish the saved mode without showing a watch from the old selection
             // while the worker is still processing the settings command.
             if switching {
+                state.mode_revision = publication;
                 state.channels.clear();
                 state.current_drop = None;
                 state.manual_mode = Default::default();
@@ -389,7 +391,7 @@ impl Application {
             success: true,
             settings: state.settings.clone(),
             instance: state.instance.clone(),
-            revision: state.next_revision(),
+            revision: publication,
         })
     }
 }

@@ -607,6 +607,7 @@ async fn queued_mode_round_trip_supersedes_manual_watches_and_lookups_across_ren
 
     // Hold both notifications until both disk writes finish, as can happen
     // while the supervisor drains an old network generation.
+    let before = app.snapshot.read().await.clone();
     let mut queued = vec![];
     for mode in ["watchtime", "drops"] {
         let app = app.clone();
@@ -642,6 +643,13 @@ async fn queued_mode_round_trip_supersedes_manual_watches_and_lookups_across_ren
         assert!(update.revision <= app.snapshot.read().await.revision);
         previous = update.revision;
     }
+    let after = app.snapshot.read().await.clone();
+    let patch = crate::app::projection::StatePatch::between(&before, &after);
+    assert_eq!(patch.changes.mode_revision, Some(previous));
+    assert_eq!(
+        after.settings.values.mining_mode,
+        before.settings.values.mining_mode
+    );
     for renew in [false, true] {
         if renew {
             miner.restore(&saved);
