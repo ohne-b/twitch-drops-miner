@@ -128,6 +128,9 @@ pub struct Settings {
     pub games_to_watch: Vec<String>,
     pub game_metadata: Vec<GameMetadata>,
     pub mining_paused: bool,
+    /// A quick pause and resume can reach the worker as a single settings update.
+    #[serde(skip)]
+    pub(crate) pause_revision: u64,
     pub auto_claim_drops: bool,
     pub skip_insufficient_time: bool,
     pub show_progress_percentage: bool,
@@ -157,6 +160,7 @@ impl Default for Settings {
             games_to_watch: vec![],
             game_metadata: vec![],
             mining_paused: false,
+            pause_revision: 0,
             auto_claim_drops: true,
             skip_insufficient_time: false,
             show_progress_percentage: false,
@@ -301,6 +305,9 @@ impl Settings {
         result.mode_revision = self
             .mode_revision
             .wrapping_add(u64::from(result.mining_mode != self.mining_mode));
+        result.pause_revision = self
+            .pause_revision
+            .wrapping_add(u64::from(result.mining_paused != self.mining_paused));
         Ok(result)
     }
 
@@ -507,7 +514,11 @@ mod tests {
         assert!(!original.mining_paused);
         let paused = original.patched(&json!({"mining_paused":true})).unwrap();
         let updated = paused.patched(&json!({"connection_quality":4})).unwrap();
-        let restored = Settings::from_saved(serde_json::to_value(updated).unwrap()).unwrap();
+        assert_eq!(updated.pause_revision, 1);
+        let saved = serde_json::to_value(updated).unwrap();
+        assert!(saved.get("pause_revision").is_none());
+        let restored = Settings::from_saved(saved).unwrap();
+        assert_eq!(restored.pause_revision, 0);
         assert!(restored.mining_paused);
         assert_eq!(restored.games_to_watch, original.games_to_watch);
         assert!(
