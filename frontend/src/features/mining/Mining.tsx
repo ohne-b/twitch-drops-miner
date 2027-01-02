@@ -6,7 +6,7 @@ import UpNext, { type useUpNextState } from './UpNext';
 import ChannelPicker from './ChannelPicker';
 import ChannelLink from './ChannelLink';
 import { Icon } from '@mdi/react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import { mdiPencil, mdiPlayCircleOutline, mdiChevronLeft, mdiChevronRight } from '@mdi/js';
 import { InventoryRefreshButton } from '../../shared/ui/InventoryRefreshButton';
@@ -18,12 +18,21 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
   const t = useT();
   const [params] = useSearchParams();
   const edit = params.get('edit') === 'priorities';
-  const editLink = useRef<HTMLAnchorElement>(null);
-  const previousEdit = useRef(edit);
+  const restoreFocus = useRef(edit);
+  const previousLink = useRef<HTMLAnchorElement | null>(null);
   useEffect(() => {
-    if (previousEdit.current && !edit) editLink.current?.focus({ preventScroll: true });
-    previousEdit.current = edit;
+    if (edit) restoreFocus.current = true;
   }, [edit]);
+  const editLink = useCallback((link: HTMLAnchorElement | null) => {
+    // A delayed mode change can replace the focused pencil with a text link.
+    if (!link) {
+      restoreFocus.current = document.activeElement === previousLink.current;
+    } else if (restoreFocus.current) {
+      restoreFocus.current = false;
+      link.focus({ preventScroll: true });
+    }
+    previousLink.current = link;
+  }, []);
   if (!data) return <Empty title={t('loading')} />;
   const tab = params.get('tab') === 'watchtime' ? 'watchtime' : 'drops';
   function path(view: 'drops' | 'watchtime', editing = false) {

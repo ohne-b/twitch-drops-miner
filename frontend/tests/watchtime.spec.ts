@@ -315,8 +315,10 @@ test('a saved mode stays selected while account updates are delayed', async ({ p
   );
   await page.getByRole('link', { name: 'Back to mining' }).click();
   await expect(page.getByRole('region', { name: 'Now mining' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Edit', exact: true })).toBeFocused();
   updates.release();
   await expect(page.getByText('This account is set to Watchtime only.')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Mining preferences' })).toBeFocused();
   await page.getByRole('link', { name: 'Mining preferences' }).click();
   await expect(mode).toHaveValue('watchtime');
   await expect(page.getByRole('checkbox', { name: 'Automatically claim drops' })).not.toBeChecked();
