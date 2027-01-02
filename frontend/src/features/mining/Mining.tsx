@@ -232,7 +232,7 @@ function Drops({
                   )}
                 </p>
               </div>
-              {channel.watching ? (
+              {channel.watching && !data.settings.mining_paused ? (
                 <span className="muted">{t('watching_now')}</span>
               ) : (
                 <IconButton

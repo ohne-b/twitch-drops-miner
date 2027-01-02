@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { ApiError, request } from '../shared/lib/api';
-import type { Filters, Settings, SettingsUpdate } from '../shared/lib/types';
+import type { Filters, Settings, SettingsUpdate, Snapshot } from '../shared/lib/types';
 
 export type Changes = Partial<
   Omit<Settings, 'revision' | 'games_available' | 'game_keys' | 'inventory_filters'>
@@ -69,6 +69,7 @@ function createDraft(key: string) {
     queued: { current: restored?.changes ?? ({} as Changes) },
     baseline: { current: restored as { revision?: string } | null },
     latest: { current: undefined as SettingsUpdate | undefined },
+    resume: undefined as Pick<SettingsUpdate, 'instance' | 'revision'> | undefined,
     sending: { current: false },
     restored: !!restored,
     error: restored ? 'settings_restored' : '',
@@ -126,7 +127,7 @@ export const hasUnsavedDrafts = () =>
   );
 
 export function useAutosave(
-  published: SettingsUpdate | null,
+  published: Snapshot | null,
   connected: boolean,
   scopedRequest: typeof request = request,
   accountId?: string,
@@ -141,6 +142,16 @@ export function useAutosave(
   const { latest, queued, baseline, sending, restored } = record;
   if (published) latest.current = latestSettings(published, latest.current);
   const settings = published && latest.current?.settings;
+  // Pause takes effect on acknowledgement. Even a quick pause/resume on a
+  // delayed feed must wait for the worker before the countdown can run again.
+  const resuming = !!(
+    published &&
+    !settings?.mining_paused &&
+    (published.settings.mining_paused ||
+      published.mining?.state === 'paused' ||
+      (record.resume?.instance === published.instance &&
+        record.resume.revision > published.revision))
+  );
   const changes = queued.current;
   const busy = sending.current;
   const error = record.error;
@@ -213,6 +224,9 @@ export function useAutosave(
         ...sent,
         revision: base.revision,
       });
+      if (sent.mining_paused === false) {
+        record.resume = { instance: result.instance, revision: result.revision };
+      }
       latest.current = latestSettings(latest.current, result);
       baseline.current = result.settings;
       // Edits made while this request was in flight belong to the next save.
@@ -256,6 +270,8 @@ export function useAutosave(
   );
   return {
     draft: settings ? mergeDraft(settings, changes) : undefined,
+    paused: !!settings?.mining_paused || resuming,
+    resuming,
     change,
     busy,
     pending,

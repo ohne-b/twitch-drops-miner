@@ -41,7 +41,12 @@ export function MinerProvider({
   const [state, dispatch] = useReducer(reducer, initialState);
   const transport = useRef<Subscription | null>(null);
   const autosave = useAutosave(state.data, state.hydrated, request, accountId ?? 'none');
-  const countdown = useProgressCountdown(state.data, state.hydrated);
+  const live = state.data;
+  const data =
+    live && live.settings.mining_paused !== autosave.paused
+      ? { ...live, settings: { ...live.settings, mining_paused: autosave.paused } }
+      : live;
+  const countdown = useProgressCountdown(data, state.hydrated);
   useEffect(() => {
     if (state.resync) transport.current?.resync();
   }, [state.resync]);
@@ -74,7 +79,7 @@ export function MinerProvider({
       value={{
         request,
         accountId,
-        data: state.data,
+        data,
         connected: state.hydrated,
         incompatible: state.incompatible,
         autosave,

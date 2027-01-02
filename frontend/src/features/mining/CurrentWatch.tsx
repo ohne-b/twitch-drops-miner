@@ -26,9 +26,8 @@ export default function CurrentWatch({
   const { data, connected, request, autosave } = useMiner();
   const t = useT();
   if (!data) return null;
-  const resuming = !data.settings.mining_paused && data.mining?.state === 'paused';
-  const paused = data.settings.mining_paused || resuming;
-  const pauseBusy = autosave.pending || autosave.busy || resuming;
+  const paused = data.settings.mining_paused;
+  const pauseBusy = autosave.pending || autosave.busy || autosave.resuming;
   const pauseButton = (
     <IconButton
       path={paused ? mdiPlay : mdiPause}
