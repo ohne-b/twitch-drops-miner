@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { useMiner } from '../../app/MinerProvider';
 import { useT } from '../../shared/lib/i18n';
 import type { Streamer } from '../../shared/lib/types';
@@ -9,7 +9,7 @@ import { PriorityList } from './PriorityList';
 
 const maxStreamers = 199;
 
-export default function Watchtime() {
+export default function Watchtime({ editButton }: { editButton: ReactNode }) {
   const { data, connected, autosave } = useMiner();
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -36,9 +36,13 @@ export default function Watchtime() {
         </div>
         <div className="flex items-center gap-3">
           <span className="muted tabular-nums">{streamers.length}</span>
+          {editButton}
           <ChannelPicker open={open} onOpenChange={setOpen} onAdd={add} />
         </div>
       </div>
+      {data.settings.mining_mode === 'drops' && !data.settings.watchtime_fallback && (
+        <p className="muted px-4 pt-4">{t('watchtime_fallback_off')}</p>
+      )}
       <div
         id="streamers-list"
         ref={list}

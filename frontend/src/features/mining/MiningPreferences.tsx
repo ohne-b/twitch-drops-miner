@@ -13,7 +13,7 @@ import SearchPicker from '../../shared/ui/SearchPicker';
 import { lookupGames, useDirectorySearch } from './useDirectorySearch';
 import { Art, Check, Field, HelpButton, IconButton, useConfirmation } from '../../shared/ui/index';
 
-export default function MiningPreferences() {
+export default function MiningPreferences({ backTo }: { backTo: string }) {
   const { data, connected, autosave, request } = useMiner();
   const t = useT();
   const fromSettings = useLocation().state?.preferencesFromSettings === true;
@@ -128,7 +128,7 @@ export default function MiningPreferences() {
     <div className="flex flex-col gap-5 lg:min-h-0 lg:flex-1">
       <header className="flex shrink-0 items-center gap-3">
         <Link
-          to={fromSettings ? '/settings' : '/'}
+          to={fromSettings ? '/settings' : backTo}
           state={fromSettings ? { settingsFocus: 'mining' } : undefined}
           className="icon-button"
           aria-label={t(fromSettings ? 'back_to_settings' : 'back_to_mining')}

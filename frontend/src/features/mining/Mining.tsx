@@ -6,7 +6,7 @@ import UpNext, { type useUpNextState } from './UpNext';
 import ChannelPicker from './ChannelPicker';
 import ChannelLink from './ChannelLink';
 import { Icon } from '@mdi/react';
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import { mdiPencil, mdiPlayCircleOutline, mdiChevronLeft, mdiChevronRight } from '@mdi/js';
 import { InventoryRefreshButton } from '../../shared/ui/InventoryRefreshButton';
@@ -14,7 +14,7 @@ import { useMiner } from '../../app/MinerProvider';
 import { useT } from '../../shared/lib/i18n';
 import { Art, IconButton, Empty, Search, Notice, useAction } from '../../shared/ui/index';
 export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNextState> }) {
-  const { data, connected, autosave } = useMiner();
+  const { data } = useMiner();
   const t = useT();
   const [params] = useSearchParams();
   const action = useAction();
@@ -26,41 +26,62 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
     previousEdit.current = edit;
   }, [edit]);
   if (!data) return <Empty title={t('loading')} />;
-  if (edit) return <MiningPreferences />;
-  // Wait for the settings acknowledgement before replacing the active mode.
-  const mode = data.settings.mining_mode ?? 'drops';
-  const switching = !!autosave.draft && autosave.draft.mining_mode !== data.settings.mining_mode;
+  const tab = params.get('tab') === 'watchtime' ? 'watchtime' : 'drops';
+  function path(view: 'drops' | 'watchtime', editing = false) {
+    const next = new URLSearchParams(params);
+    view === 'watchtime' ? next.set('tab', view) : next.delete('tab');
+    editing ? next.set('edit', 'priorities') : next.delete('edit');
+    return next.size ? `/?${next}` : '/';
+  }
+  if (edit) return <MiningPreferences backTo={path(tab)} />;
+  const preferences = path(tab, true);
+  const editButton = (
+    <Link
+      ref={editLink}
+      className="icon-button"
+      aria-label={t('edit')}
+      title={t('edit')}
+      to={preferences}
+    >
+      <Icon className="mdi-icon" path={mdiPencil} />
+    </Link>
+  );
   return (
     <div className="mining-workspace flex flex-col gap-5 xl:min-h-0 xl:flex-1">
       <header className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 sm:gap-x-4">
         <h1 className="text-[22px] font-semibold">{t('mining')}</h1>
-        <div
-          role="group"
-          aria-label={t('mining_mode')}
-          className="me-auto flex rounded-md border border-divider bg-surface p-0.5"
-        >
-          {(['drops', 'watchtime'] as const).map((value) => (
-            <button
-              key={value}
-              type="button"
-              aria-pressed={mode === value}
-              disabled={!connected || (switching && !autosave.error)}
-              className="relative min-h-7 rounded border border-transparent px-2 text-[13px] font-medium text-muted transition-colors before:absolute before:inset-x-0 before:-inset-y-[9px] hover:text-soft aria-pressed:bg-hover aria-pressed:text-text sm:px-3 md:min-h-[30px] md:before:hidden"
-              onClick={() => {
-                if (value !== mode || switching) autosave.change('mining_mode', value);
-              }}
+        <nav aria-label={t('mining_views')} className="me-auto flex gap-1">
+          {(['drops', 'watchtime'] as const).map((view) => (
+            <Link
+              key={view}
+              aria-current={tab === view ? 'page' : undefined}
+              className="relative inline-flex min-h-8 items-center rounded px-2 text-[13px] font-medium text-muted transition-colors before:absolute before:inset-x-0 before:-inset-y-[6px] hover:text-soft aria-[current=page]:bg-raised aria-[current=page]:text-text sm:px-3 md:before:hidden"
+              to={path(view)}
             >
-              {t(`mode_${value}`)}
-            </button>
+              {t(`mode_${view}`)}
+            </Link>
           ))}
-        </div>
+        </nav>
         <InventoryRefreshButton />
       </header>
-      <CurrentWatch action={action} />
-      {mode === 'watchtime' ? (
-        <Watchtime />
+      <CurrentWatch action={action} preferences={preferences} />
+      {tab === 'watchtime' ? (
+        <>
+          {(action.error || data.manual_mode.error) && (
+            <Notice error>{action.error || data.manual_mode.error}</Notice>
+          )}
+          <Watchtime editButton={editButton} />
+        </>
+      ) : data.settings.mining_mode === 'watchtime' ? (
+        <section className="panel p-4">
+          <Empty title={t('drops_inactive')}>
+            <Link ref={editLink} className="button" to={preferences}>
+              {t('mining_preferences')}
+            </Link>
+          </Empty>
+        </section>
       ) : (
-        <Drops upNext={upNext} editLink={editLink} action={action} />
+        <Drops upNext={upNext} editButton={editButton} action={action} />
       )}
     </div>
   );
@@ -68,11 +89,11 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
 
 function Drops({
   upNext,
-  editLink,
+  editButton,
   action,
 }: {
   upNext: ReturnType<typeof useUpNextState>;
-  editLink: RefObject<HTMLAnchorElement | null>;
+  editButton: ReactNode;
   action: ReturnType<typeof useAction>;
 }) {
   const { data, connected, request } = useMiner();
@@ -201,15 +222,7 @@ function Drops({
           <h2 id="up-next-heading" className="section-title">
             {t('up_next')}
           </h2>
-          <Link
-            ref={editLink}
-            className="icon-button"
-            aria-label={t('edit')}
-            title={t('edit')}
-            to="/?edit=priorities"
-          >
-            <Icon className="mdi-icon" path={mdiPencil} />
-          </Link>
+          {editButton}
         </div>
         <div
           id="up-next-list"

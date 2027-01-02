@@ -16,7 +16,13 @@ import {
 import { CampaignLink } from '../campaigns/CampaignLink';
 import ChannelLink from './ChannelLink';
 
-export default function CurrentWatch({ action }: { action: ReturnType<typeof useAction> }) {
+export default function CurrentWatch({
+  action,
+  preferences,
+}: {
+  action: ReturnType<typeof useAction>;
+  preferences: string;
+}) {
   const { data, connected, request, autosave } = useMiner();
   const t = useT();
   if (!data) return null;
@@ -171,10 +177,7 @@ export default function CurrentWatch({ action }: { action: ReturnType<typeof use
                 : 'select_games_help',
           )}
         >
-          <Link
-            className="button"
-            to={data.login.user_id ? '/?edit=priorities' : '/settings#account'}
-          >
+          <Link className="button" to={data.login.user_id ? preferences : '/settings#account'}>
             {data.login.user_id ? t('choose_games') : t('account')}
           </Link>
         </Empty>
