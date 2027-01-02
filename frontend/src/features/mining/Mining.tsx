@@ -30,6 +30,7 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
     } else if (restoreFocus.current) {
       restoreFocus.current = false;
       link.focus({ preventScroll: true });
+      link.scrollIntoView({ block: 'nearest' });
     }
     previousLink.current = link;
   }, []);

@@ -301,7 +301,23 @@ for (const width of [1440, 320]) {
   });
 }
 
+test('returning from preferences reveals the focused link in a short window', async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 640, height: 375 });
+  const data = { mining_mode: 'watchtime', streamers_to_watch: [northwind] };
+  expect((await request.post('/api/settings', { headers, data })).ok()).toBe(true);
+  await page.goto('/');
+  const preferences = page.getByRole('link', { name: 'Mining preferences' });
+  await preferences.press('Enter');
+  await page.getByRole('link', { name: 'Back to mining' }).press('Enter');
+  await expect(preferences).toBeFocused();
+  await expect(preferences).toBeInViewport({ ratio: 0.99 });
+});
+
 test('a saved mode stays selected while account updates are delayed', async ({ page }) => {
+  await page.setViewportSize({ width: 844, height: 390 });
   const updates = await delayUpdates(page);
   const mode = page.getByRole('combobox', { name: 'Mining mode', exact: true });
   await savePreference(page, () => mode.selectOption('watchtime'));
@@ -315,11 +331,15 @@ test('a saved mode stays selected while account updates are delayed', async ({ p
   );
   await page.getByRole('link', { name: 'Back to mining' }).click();
   await expect(page.getByRole('region', { name: 'Now mining' })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Edit', exact: true })).toBeFocused();
+  const edit = page.getByRole('link', { name: 'Edit', exact: true });
+  await expect(edit).toBeFocused();
+  await expect(edit).toBeInViewport({ ratio: 0.99 });
   updates.release();
   await expect(page.getByText('This account is set to Watchtime only.')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Mining preferences' })).toBeFocused();
-  await page.getByRole('link', { name: 'Mining preferences' }).click();
+  const preferences = page.getByRole('link', { name: 'Mining preferences' });
+  await expect(preferences).toBeFocused();
+  await expect(preferences).toBeInViewport({ ratio: 0.99 });
+  await preferences.click();
   await expect(mode).toHaveValue('watchtime');
   await expect(page.getByRole('checkbox', { name: 'Automatically claim drops' })).not.toBeChecked();
 });
