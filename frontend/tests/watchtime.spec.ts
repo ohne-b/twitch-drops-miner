@@ -11,6 +11,51 @@ test.beforeEach(async ({ request }) => {
   expect((await request.post('/__test/reset', { headers, data: {} })).ok()).toBe(true);
 });
 
+test('Mining tabs preserve reward progress, filters and a manual timer without saving settings', async ({
+  page,
+}) => {
+  const saves: string[] = [];
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith('/settings'))
+      saves.push(request.url());
+  });
+  await page.goto('/?q=harbor&channels_page=0');
+  const views = page.getByRole('navigation', { name: 'Mining views' });
+  const watchtime = views.getByRole('link', { name: 'Watchtime' });
+  const drops = views.getByRole('link', { name: 'Drops' });
+  const card = page.getByRole('region', { name: 'Now mining' });
+  const reward = card.getByRole('link', { name: 'Explorer jacket' });
+  await expect(reward).toBeVisible();
+  await watchtime.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Streamers' })).toBeVisible();
+  await expect(reward).toBeVisible();
+  await expect(page).toHaveTitle('70% Rust - Drops Miner');
+  await page.goBack();
+  await expect(drops).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('searchbox', { name: 'Search channels' })).toHaveValue('harbor');
+
+  await page.getByRole('button', { name: 'Mine channel' }).click();
+  await page.getByRole('combobox', { name: 'Twitch channel name or URL' }).fill('extra_streamer');
+  await page.getByRole('spinbutton', { name: 'Auto mode after (minutes, optional)' }).fill('15');
+  await page.getByRole('button', { name: 'Mine', exact: true }).click();
+  const timer = card.getByText(/^Auto mode at /);
+  await expect(timer).toBeVisible();
+  const expiry = await timer.innerText();
+  await watchtime.click();
+  await page.reload();
+  await expect(watchtime).toHaveAttribute('aria-current', 'page');
+  await expect(card.getByText('Watching extra_streamer')).toBeVisible();
+  await expect(timer).toHaveText(expiry);
+  await page.getByRole('link', { name: 'Edit', exact: true }).click();
+  await page.getByRole('link', { name: 'Back to mining' }).click();
+  await expect(watchtime).toHaveAttribute('aria-current', 'page');
+  await expect(timer).toHaveText(expiry);
+  await drops.click();
+  await expect(page).toHaveURL(/\/\?q=harbor&channels_page=0$/);
+  await expect(timer).toHaveText(expiry);
+  expect(saves).toEqual([]);
+});
+
 for (const width of [1440, 320]) {
   test(`Drops uses saved streamers while idle without changing modes at ${width}px`, async ({
     page,
