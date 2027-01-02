@@ -96,7 +96,7 @@ impl Mining {
     }
 
     fn schedule_watch(&mut self, settings: &Settings, now: Instant) -> bool {
-        if !settings.mining_paused
+        if !self.watch_paused(settings)
             && let Some(channel) = self.watching
         {
             if self

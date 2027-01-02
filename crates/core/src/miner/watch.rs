@@ -44,8 +44,12 @@ impl Mining {
         self.set_beacon_url(channel, None, now);
     }
 
+    pub(super) fn watch_paused(&self, settings: &Settings) -> bool {
+        settings.mining_paused || self.pause_revision != settings.pause_revision
+    }
+
     pub(super) fn watch_channel(&self, settings: &Settings) -> Option<&Channel> {
-        if settings.mining_paused || self.claim_wait.is_some() {
+        if self.watch_paused(settings) || self.claim_wait.is_some() {
             return None;
         }
         let channel = self.watched_channel().filter(|channel| channel.online())?;
@@ -323,8 +327,8 @@ impl Mining {
 
     pub(super) async fn reselect(&mut self, settings: &Settings) {
         let now = Utc::now();
-        if self.paused != settings.mining_paused {
-            self.paused = settings.mining_paused;
+        if self.paused != settings.mining_paused || self.pause_revision != settings.pause_revision {
+            self.pause_revision = settings.pause_revision;
             self.cancel_watch();
             // Fence completed requests from before this pause/resume transition.
             self.watch_started = Instant::now();
@@ -338,6 +342,9 @@ impl Mining {
             self.next_watch = Instant::now();
             self.next_playback = Instant::now();
             self.publish = true;
+        }
+        if self.paused != settings.mining_paused {
+            self.paused = settings.mining_paused;
             let key = if self.paused {
                 "status.paused"
             } else {
@@ -508,7 +515,7 @@ impl Mining {
     ) {
         if self.watch_source == Source::Streamers
             || settings.watchtime()
-            || settings.mining_paused
+            || self.watch_paused(settings)
             || self.watching != Some(channel)
             || requested_at < self.watch_started
             || requested_at < self.progress_started

@@ -297,7 +297,7 @@ impl Mining {
                     return Err(TwitchError::Unauthorized);
                 }
                 if requested_at < self.watch_started
-                    || settings.mining_paused
+                    || self.watch_paused(&settings)
                     || self.watching != Some(state.channel)
                     || self.watched_channel().is_none_or(|c| !state.matches(c))
                 {
@@ -316,7 +316,7 @@ impl Mining {
                     return Err(error);
                 }
                 let id = channel.identity.id;
-                if settings.mining_paused || !self.accept_beacon(*channel, requested_at, at) {
+                if self.watch_paused(&settings) || !self.accept_beacon(*channel, requested_at, at) {
                     return Ok(());
                 }
                 if result == Ok(true) {

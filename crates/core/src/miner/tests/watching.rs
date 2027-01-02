@@ -52,6 +52,40 @@ async fn countdown_only_runs_for_known_eligible_automatic_progress() {
 }
 
 #[tokio::test]
+async fn coalesced_pause_and_resume_fence_old_watch_work_before_reselection() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let original = select(&mut miner).await;
+    let id = miner.campaigns[0].drops[0].id.clone();
+    miner.confirm(&id, 13, &original);
+    let requested_at = Instant::now();
+    let paused = original.patched(&json!({"mining_paused":true})).unwrap();
+    let resumed = paused.patched(&json!({"mining_paused":false})).unwrap();
+    *miner.app.settings.write().await = resumed.clone();
+
+    // Completion can win the worker select before its settings notification.
+    miner
+        .complete(
+            Job::Watch {
+                channel: Box::new(miner.channels[0].clone()),
+                result: Ok(true),
+                requested_at,
+                at: Instant::now(),
+            },
+            &pool,
+        )
+        .await
+        .unwrap();
+    assert!(miner.poll_at.is_none());
+    miner.apply_poll(10, requested_at, Some(&(id, 29)), &resumed, Instant::now());
+    assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 13);
+    miner.publish = true;
+    miner.publish_and_schedule(&original).await.unwrap();
+    assert!(miner.jobs.is_empty());
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn pause_stops_automatic_and_manual_watches_and_fences_late_results() {
     for manual in [false, true] {
         let server = MockServer::start().await;
