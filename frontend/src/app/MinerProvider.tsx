@@ -41,7 +41,7 @@ export function MinerProvider({
   const [state, dispatch] = useReducer(reducer, initialState);
   const transport = useRef<Subscription | null>(null);
   const autosave = useAutosave(
-    state.data?.settings,
+    state.acknowledged?.settings ?? state.data?.settings,
     state.hydrated,
     (settings, revision) => {
       dispatch({ type: 'settings', settings, revision });

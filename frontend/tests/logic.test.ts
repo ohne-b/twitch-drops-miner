@@ -26,7 +26,8 @@ it('waits for the worker publication when a mode change response arrives first',
     settings: saved,
     revision: snapshot.settings.revision,
   });
-  expect(reply).toBe(current);
+  expect(reply.data).toBe(current.data);
+  expect(reply.acknowledged?.settings).toBe(saved);
   const published = reducer(reply, {
     type: 'patch',
     value: {
@@ -38,8 +39,37 @@ it('waits for the worker publication when a mode change response arrives first',
     },
   });
   expect(published.data?.settings.mining_mode).toBe('watchtime');
+  expect(published.acknowledged).toBeUndefined();
   expect(published.data?.current_drop).toBeNull();
   expect(published.data?.channels).toEqual([]);
+});
+it('keeps follow-up edits through intermediate publications and yields to newer settings', () => {
+  const initial = { ...snapshot, protocol: 2, instance: 'miner', revision: 1 };
+  const first = { ...snapshot.settings, mining_mode: 'watchtime' as const, revision: 'one' };
+  const second = { ...first, auto_claim_drops: false, revision: 'two' };
+  const current = reducer(initialState, { type: 'snapshot', value: initial });
+  const switched = reducer(current, {
+    type: 'settings',
+    settings: first,
+    revision: snapshot.settings.revision,
+  });
+  const edited = reducer(switched, { type: 'settings', settings: second, revision: 'one' });
+  const intermediate = reducer(edited, {
+    type: 'snapshot',
+    value: { ...initial, revision: 2, settings: first },
+  });
+  expect(intermediate.acknowledged?.settings).toBe(second);
+  const remote = reducer(intermediate, {
+    type: 'snapshot',
+    value: { ...initial, revision: 3, settings: { ...first, revision: 'remote' } },
+  });
+  expect(remote.acknowledged).toBeUndefined();
+  expect(reducer(remote, { type: 'settings', settings: second, revision: 'one' })).toBe(remote);
+  const restarted = reducer(edited, {
+    type: 'snapshot',
+    value: { ...initial, instance: 'new-process' },
+  });
+  expect(restarted.acknowledged).toBeUndefined();
 });
 it('orders active confirmed progress before other available campaigns', () => {
   const progress = snapshot.campaigns[0]!;

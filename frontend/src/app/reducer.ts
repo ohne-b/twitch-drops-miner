@@ -2,6 +2,7 @@ import type { Settings, Snapshot, StatePatch } from '../shared/lib/types';
 
 export interface MinerState {
   data: Snapshot | null;
+  acknowledged?: { settings: Settings; replaces: Settings['revision'][] };
   hydrated: boolean;
   incompatible: boolean;
   resync: boolean;
@@ -19,20 +20,41 @@ export type StateAction =
   | { type: 'incompatible' }
   | { type: 'settings'; settings: Settings; revision?: string };
 
+function published(state: MinerState, data: Snapshot): MinerState {
+  // Several saves may finish before the account feed catches up. Keep the latest
+  // preferences only while the feed is showing a revision those saves replaced.
+  const saved = state.acknowledged;
+  const waiting =
+    state.data?.instance === data.instance && saved?.replaces.includes(data.settings.revision);
+  return {
+    data,
+    acknowledged: waiting ? saved : undefined,
+    hydrated: true,
+    incompatible: false,
+    resync: false,
+  };
+}
+
 export function reducer(state: MinerState, action: StateAction): MinerState {
   if (action.type === 'disconnect') return { ...state, hydrated: false };
   if (action.type === 'incompatible') return { ...state, hydrated: false, incompatible: true };
   if (action.type === 'settings') {
     const current = state.data;
-    // A settings response has no watch state. Switch modes with the account patch
-    // so old channels, manual controls and progress never appear in the new mode.
-    if (
-      !current ||
-      current.settings.mining_mode !== action.settings.mining_mode ||
-      (current.settings.revision !== action.revision &&
-        current.settings.revision !== action.settings.revision)
-    )
-      return state;
+    if (!current) return state;
+    const saved = state.acknowledged;
+    const revision = (saved?.settings ?? current.settings).revision;
+    if (revision !== action.revision && revision !== action.settings.revision) return state;
+    // The response can advance the editor's revision, but only the account feed
+    // can replace the old channels, manual controls and progress on a mode change.
+    if (saved || current.settings.mining_mode !== action.settings.mining_mode) {
+      return {
+        ...state,
+        acknowledged: {
+          settings: action.settings,
+          replaces: [...(saved?.replaces ?? []), revision],
+        },
+      };
+    }
     return { ...state, data: { ...current, settings: action.settings } };
   }
   const value = action.value;
@@ -42,7 +64,7 @@ export function reducer(state: MinerState, action: StateAction): MinerState {
   if (action.type === 'snapshot') {
     if (state.data?.instance === value.instance && value.revision < state.data.revision)
       return state;
-    return { data: action.value, hydrated: true, incompatible: false, resync: false };
+    return published(state, action.value);
   }
   const current = state.data;
   if (current?.instance === value.instance && value.revision <= current.revision) return state;
@@ -53,5 +75,5 @@ export function reducer(state: MinerState, action: StateAction): MinerState {
     action.value.base_revision !== current.revision
   )
     return { ...state, hydrated: false, resync: true };
-  return { ...state, data: { ...current, ...action.value.changes, revision: value.revision } };
+  return published(state, { ...current, ...action.value.changes, revision: value.revision });
 }

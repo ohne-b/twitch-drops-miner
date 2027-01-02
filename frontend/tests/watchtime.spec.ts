@@ -300,6 +300,51 @@ for (const width of [1440, 320]) {
   });
 }
 
+test('a saved mode stays selected while account updates are delayed', async ({ page }) => {
+  let upgraded = false;
+  let hold = true;
+  const pending: (() => void)[] = [];
+  await page.routeWebSocket('**/socket.io/**', (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((message) => {
+      if (message === '5' && new URL(socket.url()).searchParams.get('account') === 'primary')
+        upgraded = true;
+      server.send(message);
+    });
+    server.onMessage((message) => {
+      if (hold && message.toString().startsWith('42["state_patch"'))
+        pending.push(() => socket.send(message));
+      else socket.send(message);
+    });
+  });
+  await page.goto('/?edit=priorities');
+  await expect.poll(() => upgraded).toBe(true);
+  const mode = page.getByRole('combobox', { name: 'Mining mode', exact: true });
+  const saved = () =>
+    page.waitForResponse(
+      (response) => response.url().endsWith('/settings') && response.request().method() === 'POST',
+    );
+  const first = saved();
+  await mode.selectOption('watchtime');
+  expect((await first).ok()).toBe(true);
+  await expect.poll(() => pending.length).toBeGreaterThan(0);
+  await expect(mode).toHaveValue('watchtime');
+  await expect(
+    page.getByRole('checkbox', { name: 'Watch saved streamers when idle' }),
+  ).toBeDisabled();
+  const second = saved();
+  await page.getByRole('checkbox', { name: 'Automatically claim drops' }).uncheck();
+  expect((await second).ok()).toBe(true);
+  await page.getByRole('link', { name: 'Back to mining' }).click();
+  await expect(page.getByRole('region', { name: 'Now mining' })).toBeVisible();
+  hold = false;
+  for (const deliver of pending) deliver();
+  await expect(page.getByText('This account is set to Watchtime only.')).toBeVisible();
+  await page.getByRole('link', { name: 'Mining preferences' }).click();
+  await expect(mode).toHaveValue('watchtime');
+  await expect(page.getByRole('checkbox', { name: 'Automatically claim drops' })).not.toBeChecked();
+});
+
 test('dragged streamer priorities survive a save conflict and retry', async ({ page, request }) => {
   const saved = async () => (await (await request.get('/api/settings')).json()).streamers_to_watch;
   expect(
