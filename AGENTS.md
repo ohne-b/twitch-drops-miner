@@ -260,10 +260,12 @@ embed it and run without a build tool/runtime companion. Production builds never
   redirect a watch. When using the saved list, subscribe to offline channels too.
   Keep live checks separate so streamer lookups never grant Drops eligibility or block discovery.
   Match saved checks by ID and case-insensitive login so an obsolete login cannot hide a
-  renamed broadcaster. Order evidence by request time. Preserve newer offline events and
-  broadcast IDs through outstanding directory and manual lookups even after list edits.
-  Recheck Drops eligibility when a saved check finds a new broadcast. If a
-  potential match goes live or changes games outside the directory, refresh discovery.
+  renamed broadcaster. Order evidence by request time. Preserve newer offline events,
+  broadcasts and games through outstanding directory and manual lookups even after list edits.
+  An older directory that omits a channel cannot discard its newer verification or pending
+  check. Recheck Drops eligibility when a saved check finds a new broadcast or game.
+  Refresh discovery for potential matches outside the directory. Keep the last known
+  game through title edits and missing saved-stream metadata.
   Deduplicate IDs and cap subscriptions and published rows at 199, keeping the active
   watch and ranked directory first. Check all saved identities even outside the topic limit.
   Resolve StreamInfo in batches of 20 with a 30-second timeout. Recheck every five
