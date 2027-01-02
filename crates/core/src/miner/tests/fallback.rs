@@ -309,6 +309,12 @@ async fn saved_category_changes_only_rediscover_new_drops_candidates() {
         miner.update_channels(vec![channel], now, Source::Streamers, &settings);
         assert_eq!(miner.channels_dirty, expected);
     }
+    // A broadcast settings event can be a title edit with no category change.
+    let same = miner.streamers[0].clone();
+    miner.event(Event::Changed(20)).await.unwrap();
+    let due = miner.refresh_streamers[&20];
+    miner.update_channels(vec![same], due, Source::Streamers, &settings);
+    assert!(!miner.channels_dirty);
     pool.close().await;
 }
 

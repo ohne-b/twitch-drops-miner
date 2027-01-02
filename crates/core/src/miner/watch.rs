@@ -148,8 +148,8 @@ impl Mining {
                         channel.broadcast_id = None;
                         channel.drops_enabled = false;
                         channel.beacon_url = None;
+                        channel.game = None;
                     }
-                    channel.game = None;
                     self.publish = true;
                     if matches!(event, Event::Offline(_)) {
                         channel.viewers = None;
