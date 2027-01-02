@@ -211,8 +211,12 @@ impl Mining {
                 (stalled || settings.skip_insufficient_time) && !campaign.can_mine(settings, now);
             let drop = &mut campaign.drops[index];
             // Delayed progress cannot undo confirmed completion or restore an old card.
-            let previous_report = drop.reported_minutes.unwrap_or(drop.confirmed_minutes);
-            if minutes < previous_report.max(drop.confirmed_minutes) {
+            let minutes = minutes.min(drop.required_minutes);
+            let previous_report = drop
+                .reported_minutes
+                .unwrap_or_default()
+                .max(drop.confirmed_minutes);
+            if minutes < previous_report {
                 return false;
             }
             let advanced = minutes > previous_report;
@@ -220,7 +224,7 @@ impl Mining {
             if !drop.progress_disputed {
                 drop.confirm(minutes, now);
             }
-            drop.reported_minutes = (!drop.claimed).then_some(minutes.min(drop.required_minutes));
+            drop.reported_minutes = (!drop.claimed).then_some(minutes);
             drop.estimated_minutes = 0;
             let disputed = drop.progress_disputed;
             let completed = !drop.claimed

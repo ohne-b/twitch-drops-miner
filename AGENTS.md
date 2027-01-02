@@ -456,6 +456,8 @@ embed it and run without a build tool/runtime companion. Production builds never
   restore them. Retain fresh account claims and issued instance IDs independently, including
   completion backed by an issued instance. Claims clear disputes; runtime evidence never
   changes stored history/archive formats. Disputed live completion cannot stop watching.
+  Cap incoming minutes at the watch requirement before comparing live counters so
+  repeated over-limit reports cannot delay a fresh poll during a dispute.
   Confirmed watch completion is no longer watch-eligible, but remains unclaimed until account
   evidence arrives. The automatic Mining card prefers current eligible Twitch reports;
   reported successor progress may display before prerequisite claim reconciliation, without

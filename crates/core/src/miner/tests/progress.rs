@@ -582,6 +582,46 @@ async fn inventory_refresh_cannot_replace_progress_confirmed_after_the_request_s
     pool.close().await;
 }
 
+fn add_successor(miner: &mut Mining) {
+    let mut next = miner.campaigns[0].drops[0].clone();
+    next.id = "next".into();
+    next.prerequisites = vec!["drop-one".into()];
+    next.confirmed_minutes = 0;
+    miner.campaigns[0].drops.push(next);
+}
+
+#[tokio::test(start_paused = true)]
+async fn duplicate_disputed_minutes_above_the_requirement_leave_fresh_polls_intact() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = select(&mut miner).await;
+    add_successor(&mut miner);
+    let previous = &mut miner.campaigns[0].drops[0];
+    previous.reported_minutes = Some(59);
+    previous.progress_disputed = true;
+    miner.confirm("next", 4, &settings);
+    let displayed = miner.last_progress.clone();
+    let before = Instant::now();
+    miner.claim_wait = Some(("other".into(), before, 0));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    miner.confirm("drop-one", 61, &settings);
+    assert!(!miner.apply_poll(10, before, None, &settings, Instant::now()));
+
+    let fresh = Instant::now();
+    for minutes in [60, 61, u32::MAX] {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        miner.confirm("drop-one", minutes, &settings);
+        assert_eq!(miner.last_progress, displayed);
+    }
+    let previous = &miner.campaigns[0].drops[0];
+    assert_eq!(previous.reported_minutes, Some(60));
+    assert_eq!(previous.confirmed_minutes, 12);
+    assert!(previous.progress_disputed);
+    assert!(miner.apply_poll(10, fresh, None, &settings, Instant::now()));
+    assert!(miner.claim_wait.is_none());
+    pool.close().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn parallel_completion_retires_old_polls_without_changing_the_active_reward() {
     let server = MockServer::start().await;
