@@ -345,6 +345,33 @@ test('a saved mode stays selected while account updates are delayed', async ({ p
   await expect(page.getByRole('checkbox', { name: 'Automatically claim drops' })).not.toBeChecked();
 });
 
+test('a confirmed mode change clears manual channel errors on both tabs', async ({
+  page,
+  request,
+}) => {
+  await page.route('**/api/accounts/primary/channels/select', (route) =>
+    route.fulfill({ status: 503, json: { detail: 'unavailable' } }),
+  );
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Watch harbor', exact: true }).click();
+  const error = page.getByRole('alert').filter({ hasText: 'Request failed' });
+  await expect(error).toBeVisible();
+  const views = page.getByRole('navigation', { name: 'Mining views' });
+  await views.getByRole('link', { name: 'Watchtime' }).click();
+  await expect(error).toBeVisible();
+  const save = async (mining_mode: string) =>
+    expect((await request.post('/api/settings', { headers, data: { mining_mode } })).ok()).toBe(
+      true,
+    );
+  await save('watchtime');
+  await expect(page.getByRole('region', { name: 'Now watching' })).toBeVisible();
+  await expect(error).toHaveCount(0);
+  await save('drops');
+  await views.getByRole('link', { name: 'Drops' }).click();
+  await expect(page.getByRole('region', { name: 'Now mining' })).toBeVisible();
+  await expect(error).toHaveCount(0);
+});
+
 test('dragged streamer priorities survive a save conflict and retry', async ({ page, request }) => {
   const saved = async () => (await (await request.get('/api/settings')).json()).streamers_to_watch;
   expect(

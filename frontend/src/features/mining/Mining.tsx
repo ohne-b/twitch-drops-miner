@@ -6,7 +6,7 @@ import UpNext, { type useUpNextState } from './UpNext';
 import ChannelPicker from './ChannelPicker';
 import ChannelLink from './ChannelLink';
 import { Icon } from '@mdi/react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useSearchParams } from 'react-router';
 import { mdiPencil, mdiPlayCircleOutline, mdiChevronLeft, mdiChevronRight } from '@mdi/js';
 import { InventoryRefreshButton } from '../../shared/ui/InventoryRefreshButton';
@@ -17,7 +17,6 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
   const { data } = useMiner();
   const t = useT();
   const [params] = useSearchParams();
-  const action = useAction();
   const edit = params.get('edit') === 'priorities';
   const editLink = useRef<HTMLAnchorElement>(null);
   const previousEdit = useRef(edit);
@@ -35,18 +34,6 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
     return query ? `/?${query}` : '/';
   }
   if (edit) return <MiningPreferences backTo={path(tab)} />;
-  const preferences = path(tab, true);
-  const editButton = (
-    <Link
-      ref={editLink}
-      className="icon-button"
-      aria-label={t('edit')}
-      title={t('edit')}
-      to={preferences}
-    >
-      <Icon className="mdi-icon" path={mdiPencil} />
-    </Link>
-  );
   return (
     <div className="mining-workspace flex flex-col gap-5 xl:min-h-0 xl:flex-1">
       <header className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 sm:gap-x-4">
@@ -65,6 +52,46 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
         </nav>
         <InventoryRefreshButton />
       </header>
+      <MiningPanels
+        key={data.settings.mining_mode}
+        tab={tab}
+        upNext={upNext}
+        preferences={path(tab, true)}
+        editLink={editLink}
+      />
+    </div>
+  );
+}
+
+// Manual actions belong to the published mode and survive navigation between tabs.
+function MiningPanels({
+  tab,
+  upNext,
+  preferences,
+  editLink,
+}: {
+  tab: 'drops' | 'watchtime';
+  upNext: ReturnType<typeof useUpNextState>;
+  preferences: string;
+  editLink: RefObject<HTMLAnchorElement | null>;
+}) {
+  const { data } = useMiner();
+  const t = useT();
+  const action = useAction();
+  if (!data) return null;
+  const editButton = (
+    <Link
+      ref={editLink}
+      className="icon-button"
+      aria-label={t('edit')}
+      title={t('edit')}
+      to={preferences}
+    >
+      <Icon className="mdi-icon" path={mdiPencil} />
+    </Link>
+  );
+  return (
+    <>
       <CurrentWatch action={action} preferences={preferences} />
       {tab === 'watchtime' ? (
         <>
@@ -84,7 +111,7 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
       ) : (
         <Drops upNext={upNext} editButton={editButton} action={action} />
       )}
-    </div>
+    </>
   );
 }
 
