@@ -1,11 +1,11 @@
-use super::{hybrid::hybrid, *};
+use super::{fallback::with_streamers, *};
 
 #[tokio::test]
 async fn saved_only_offline_event_fences_directory_and_manual_results() {
     for manual in [false, true] {
         let server = MockServer::start().await;
         let (_dir, mut miner, _, mut pool) = miner(&server).await;
-        let settings = hybrid(&mut miner, &pool).await;
+        let settings = with_streamers(&mut miner, &pool).await;
         let late = miner.channels[0].clone();
         miner.replace_channels(vec![], Instant::now(), &pool);
         miner.event(Event::Offline(20)).await.unwrap();
@@ -46,7 +46,7 @@ async fn newest_broadcast_evidence_wins_in_both_completion_orders() {
         ] {
             let server = MockServer::start().await;
             let (_dir, mut miner, _, mut pool) = miner(&server).await;
-            let settings = hybrid(&mut miner, &pool).await;
+            let settings = with_streamers(&mut miner, &pool).await;
             if broadcast.is_some() {
                 miner.event(Event::Offline(20)).await.unwrap();
             }
@@ -95,7 +95,7 @@ async fn replacement_keeps_a_fresh_eligibility_check_after_a_late_update() {
     for saved_first in [false, true] {
         let server = MockServer::start().await;
         let (_dir, mut miner, _, mut pool) = miner(&server).await;
-        let settings = hybrid(&mut miner, &pool).await;
+        let settings = with_streamers(&mut miner, &pool).await;
         miner.manual = Some(ManualSelection::new(10, None));
         let earlier = Instant::now();
         let later = earlier + Duration::from_millis(1);
@@ -147,7 +147,7 @@ async fn removing_a_saved_identity_preserves_newer_evidence_during_lookup() {
         ] {
             let server = MockServer::start().await;
             let (_dir, mut miner, intent, mut pool) = miner(&server).await;
-            let mut settings = hybrid(&mut miner, &pool).await;
+            let mut settings = with_streamers(&mut miner, &pool).await;
             let old = miner.channels[0].clone();
             miner.replace_channels(vec![], Instant::now(), &pool);
             let requested_at = Instant::now();
@@ -220,7 +220,7 @@ async fn stale_saved_login_cannot_suppress_a_renamed_live_channel() {
         for login in ["renamed", "StReAmEr"] {
             let server = MockServer::start().await;
             let (_dir, mut miner, _, mut pool) = miner(&server).await;
-            let settings = hybrid(&mut miner, &pool).await;
+            let settings = with_streamers(&mut miner, &pool).await;
             let mut live = miner.channels[0].clone();
             live.identity.login = login.into();
             miner.replace_channels(vec![], Instant::now(), &pool);

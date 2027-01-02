@@ -1,7 +1,7 @@
 use super::*;
 use crate::{dto::MiningState, twitch::channels::MAX_CHANNELS};
 
-pub(super) async fn hybrid(miner: &mut Mining, pool: &PubSub) -> Settings {
+pub(super) async fn with_streamers(miner: &mut Mining, pool: &PubSub) -> Settings {
     let settings = Settings::default()
         .patched(&json!({
             "games_to_watch": ["Rust"],
@@ -27,10 +27,10 @@ pub(super) async fn hybrid(miner: &mut Mining, pool: &PubSub) -> Settings {
 }
 
 #[tokio::test]
-async fn hybrid_falls_back_while_rewards_stay_queued_and_returns_on_live_evidence() {
+async fn drops_keeps_rewards_queued_during_fallback_and_returns_on_live_evidence() {
     let server = MockServer::start().await;
     let (_dir, mut miner, _, mut pool) = miner(&server).await;
-    let settings = hybrid(&mut miner, &pool).await;
+    let settings = with_streamers(&mut miner, &pool).await;
     let drops = miner.channels.clone();
     miner.publish(&settings).await.unwrap();
     {
@@ -72,7 +72,7 @@ async fn hybrid_falls_back_while_rewards_stay_queued_and_returns_on_live_evidenc
 async fn same_broadcast_switches_roles_without_extra_beacons_or_stale_progress() {
     let server = MockServer::start().await;
     let (_dir, mut miner, _, mut pool) = miner(&server).await;
-    let settings = hybrid(&mut miner, &pool).await;
+    let settings = with_streamers(&mut miner, &pool).await;
     miner.event(Event::Offline(20)).await.unwrap();
     let old = Instant::now();
     let due = old + WATCH_INTERVAL;
@@ -116,7 +116,7 @@ async fn same_broadcast_switches_roles_without_extra_beacons_or_stale_progress()
 async fn manual_waits_and_list_edits_do_not_cancel_directory_or_lookup_work() {
     let server = MockServer::start().await;
     let (_dir, mut miner, _, mut pool) = miner(&server).await;
-    let mut settings = hybrid(&mut miner, &pool).await;
+    let mut settings = with_streamers(&mut miner, &pool).await;
     miner.manual = Some(ManualSelection::new(10, None));
     miner.event(Event::Offline(10)).await.unwrap();
     miner.reselect(&settings).await;
@@ -144,10 +144,55 @@ async fn manual_waits_and_list_edits_do_not_cancel_directory_or_lookup_work() {
 }
 
 #[tokio::test]
+async fn disabling_fallback_stops_the_saved_watch_without_resetting_drops_or_manual_selection() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, intent, mut pool) = miner(&server).await;
+    let settings = with_streamers(&mut miner, &pool).await;
+    let off = settings
+        .patched(&json!({"watchtime_fallback":false}))
+        .unwrap();
+    let directory = miner.channel_reads.clone();
+    miner.event(Event::Offline(10)).await.unwrap();
+    miner.reselect(&settings).await;
+    assert_eq!(miner.watching, Some(20));
+    let reads = miner.streamer_reads.clone();
+    miner.spawn(JobKind::Watch, std::future::pending());
+    watchtime::save(&mut miner, &intent, &pool, &off).await;
+    finish_job(&mut miner, &pool).await;
+    assert!(reads.is_cancelled());
+    assert!(miner.streamers.is_empty() && miner.refresh_streamers.is_empty());
+    assert_eq!(miner.subscription_ids(), [10]);
+    assert!(miner.watching.is_none());
+    {
+        let state = miner.app.snapshot.read().await;
+        assert!(!state.mining.watchtime && state.mining.channel_id.is_none());
+        assert!(!state.wanted_items.is_empty());
+        assert_eq!(
+            state.settings.values.streamers_to_watch,
+            settings.streamers_to_watch
+        );
+    }
+
+    intent.send_modify(|v| v.select(WatchTarget::Channel(10, None)));
+    miner.apply_intent(&pool).await;
+    intent.send_modify(|v| v.select(WatchTarget::Login("other".into(), None)));
+    miner.apply_intent(&pool).await;
+    let lookup = miner.lookup.clone();
+    assert!(lookup.is_some());
+    watchtime::save(&mut miner, &intent, &pool, &settings).await;
+    assert!(miner.refresh_streamers.contains_key(&20));
+    assert_eq!(miner.manual.unwrap().channel, 10);
+    assert_eq!(miner.lookup, lookup);
+    assert!(miner.watching.is_none());
+    assert!(!directory.is_cancelled());
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn full_directory_preserves_the_active_streamer_and_the_subscription_bound() {
     let server = MockServer::start().await;
     let (_dir, mut miner, _, mut pool) = miner(&server).await;
-    let settings = hybrid(&mut miner, &pool).await;
+    let settings = with_streamers(&mut miner, &pool).await;
     let mut offline = miner.channels[0].clone();
     offline.broadcast_id = None;
     let full = (1..=MAX_CHANNELS)
@@ -212,7 +257,7 @@ async fn discovery_can_preempt_fallback_while_a_streamer_batch_is_stalled() {
     })
     .await;
     let (_dir, mut miner, _, mut pool) = miner(&server).await;
-    let settings = hybrid(&mut miner, &pool).await;
+    let settings = with_streamers(&mut miner, &pool).await;
     miner.replace_channels(vec![], Instant::now(), &pool);
     miner.reselect(&settings).await;
     assert_eq!(miner.watching, Some(20));
@@ -235,7 +280,7 @@ async fn role_change_accepts_a_delayed_beacon_only_for_the_same_broadcast() {
     for replacement in [false, true] {
         let server = MockServer::start().await;
         let (_dir, mut miner, _, mut pool) = miner(&server).await;
-        let settings = hybrid(&mut miner, &pool).await;
+        let settings = with_streamers(&mut miner, &pool).await;
         miner.event(Event::Offline(20)).await.unwrap();
         let pending = miner.channels[0].clone();
         let requested_at = Instant::now();
@@ -286,7 +331,7 @@ async fn role_change_accepts_a_delayed_beacon_only_for_the_same_broadcast() {
 async fn last_streamer_going_offline_clears_the_watching_status() {
     let server = MockServer::start().await;
     let (_dir, mut miner, _, mut pool) = miner(&server).await;
-    let settings = hybrid(&mut miner, &pool).await;
+    let settings = with_streamers(&mut miner, &pool).await;
     miner.event(Event::Offline(10)).await.unwrap();
     miner.reselect(&settings).await;
     miner.publish(&settings).await.unwrap();
@@ -305,7 +350,7 @@ async fn last_streamer_going_offline_clears_the_watching_status() {
 async fn manual_lookup_keeps_the_acknowledgement_of_the_same_fallback_broadcast() {
     let server = MockServer::start().await;
     let (_dir, mut miner, _, mut pool) = miner(&server).await;
-    let settings = hybrid(&mut miner, &pool).await;
+    let settings = with_streamers(&mut miner, &pool).await;
     miner.event(Event::Offline(10)).await.unwrap();
     miner.reselect(&settings).await;
     let watching = miner.watch_channel(&settings).unwrap().clone();

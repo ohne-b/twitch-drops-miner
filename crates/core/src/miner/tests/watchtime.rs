@@ -13,7 +13,7 @@ fn priorities() -> Settings {
         .unwrap()
 }
 
-async fn save(
+pub(super) async fn save(
     miner: &mut Mining,
     intent: &watch::Sender<Intent>,
     pool: &PubSub,
