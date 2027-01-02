@@ -806,6 +806,8 @@ embed it and run without a build tool/runtime companion. Production builds never
   An acknowledged pause freezes the countdown and updates the card, channels and title
   even if account updates are delayed. Keep the resume control busy and the display paused
   until the worker publishes its resumed state, including after a quick pause and resume.
+  Track pause transitions in memory so a settings save, an older watch result or an
+  inventory refresh before reselection cannot announce a resumed watch.
   Browser titles show confirmed percentage and game, or Paused/Idle/Disconnected, separated
   from Drops Miner by a hyphen. Never use estimates or invent unknown progress.
 - Drops and Watchtime are navigation links on Mining. Keep a compact 44px touch target
@@ -819,7 +821,8 @@ embed it and run without a build tool/runtime companion. Production builds never
   settings revision for conflict checks.
   Publish the last mode change in `mode_revision` so a round trip between updates also
   clears obsolete manual actions. Preserve the open streamer picker, query and focus.
-  If a mode update replaces the focused Edit link, focus its replacement.
+  When returning from preferences or replacing a focused Edit link after a mode update,
+  keep the restored focus visible even in short windows.
   Show the same current reward or streamer on both tabs using the published account state.
   During fallback, keep Channels and Up next available on Drops and show Now watching
   without reward progress. In Watchtime mode, link to Mining preferences from Drops
