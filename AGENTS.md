@@ -807,13 +807,16 @@ embed it and run without a build tool/runtime companion. Production builds never
   worker publishes its resumed state. Never combine resumed settings with a paused subtitle.
   Browser titles show confirmed percentage and game, or Paused/Idle/Disconnected, separated
   from Drops Miner by a hyphen. Never use estimates or invent unknown progress.
-- Mining has a per-account Drops / Watchtime control beside the heading. Keep it compact
-  on phones with a 44px touch target extending beyond the visible switch. Wait for the
-  account publication before switching views. Put the fallback checkbox and help in
-  Mining preferences. Manage the single saved list in Watchtime. During fallback,
-  keep Drops selected with Channels and Up next visible. Show Now watching without
-  reward progress. Keep saved-only rows out of Channels and manual channel ID selection.
-  Watchtime shows Now watching and one saved list with live/offline or unknown status.
+- Drops and Watchtime are navigation links on Mining. Keep a compact 44px touch target
+  on phones. Opening either tab must preserve settings, manual timers and the current
+  watch. Use `?tab=watchtime` for the saved list and keep the tab across account switches
+  and trips to Mining preferences. Only Mining preferences changes the per-account mode.
+  Keep the idle checkbox beside it and retain its value while disabled in Watchtime mode.
+  Show the same current reward or streamer on both tabs using the published account state.
+  During fallback, keep Channels and Up next available on Drops and show Now watching
+  without reward progress. In Watchtime mode, link to Mining preferences from Drops
+  instead of offering manual channel selection. Keep saved-only rows out of Channels.
+  Watchtime manages the single saved list with live/offline or unknown status.
   Use the existing channel search and shared
   pointer, touch and keyboard ordering controls. Game actions still edit Drops preferences.
 - In Drops mode, keep watching information in the current watch card and omit the
