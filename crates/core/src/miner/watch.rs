@@ -41,10 +41,7 @@ impl Mining {
         let now = Instant::now();
         self.avoided.insert(channel, now + FAILED_CHANNEL_COOLDOWN);
         // Even a sole eligible stream gets a fresh beacon address.
-        if let Some(current) = self.channels.iter_mut().find(|c| c.identity.id == channel) {
-            current.beacon_url = None;
-            self.beacon_events.insert(channel, now);
-        }
+        self.set_beacon_url(channel, None, now);
     }
 
     pub(super) fn watch_channel(&self, settings: &Settings) -> Option<&Channel> {
@@ -458,25 +455,27 @@ impl Mining {
                 .beacon_events
                 .get(&id)
                 .is_some_and(|event| *event > requested_at)
+            || self
+                .watched_channel()
+                .is_none_or(|current| current.broadcast_id != channel.broadcast_id)
         {
             return false;
         }
-        let channels = match self.watch_source {
-            Source::Drops => &mut self.channels,
-            Source::Streamers => &mut self.streamers,
-        };
-        let Some(current) = channels
-            .iter_mut()
-            .find(|c| c.identity.id == id && c.broadcast_id == channel.broadcast_id)
-        else {
-            return false;
-        };
-        // A delayed metadata refresh cannot restore an invalidated beacon address.
-        if current.beacon_url != channel.beacon_url {
-            current.beacon_url = channel.beacon_url;
-            self.beacon_events.insert(id, at);
-        }
+        self.set_beacon_url(id, channel.beacon_url, at);
         true
+    }
+
+    fn set_beacon_url(&mut self, id: u64, url: Option<url::Url>, at: Instant) {
+        // A watch can switch roles mid-request. Both rows own the same broadcast's cache.
+        for row in self.channels.iter_mut().chain(&mut self.streamers) {
+            if row.identity.id == id
+                && row.broadcast_id == self.watch_broadcast
+                && row.beacon_url != url
+            {
+                row.beacon_url.clone_from(&url);
+            }
+        }
+        self.beacon_events.insert(id, at);
     }
 
     pub(super) fn watch_failed(&mut self, id: u64, now: Instant) -> bool {

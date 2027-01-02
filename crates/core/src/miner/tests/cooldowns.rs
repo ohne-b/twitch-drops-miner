@@ -151,7 +151,8 @@ async fn unchanged_watch_minutes_recover_without_inventing_progress() {
 async fn unchanged_watch_resets_on_progress_and_retries_the_only_stream() {
     let server = MockServer::start().await;
     let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
-    let settings = select(&mut miner).await;
+    let settings = fallback::with_streamers(&mut miner, &pool).await;
+    miner.event(Event::Offline(20)).await.unwrap();
     miner.channels[0].beacon_url = Some(format!("{}/track", server.uri()).parse().unwrap());
     for _ in 0..5 {
         unchanged_watch(&mut miner, &pool).await;
@@ -162,10 +163,12 @@ async fn unchanged_watch_resets_on_progress_and_retries_the_only_stream() {
     }
     assert!(miner.avoided.is_empty());
     assert!(miner.channels[0].beacon_url.is_some());
+    assert!(miner.streamers[1].beacon_url.is_some());
     unchanged_watch(&mut miner, &pool).await;
     miner.reselect(&settings).await;
     assert_eq!(miner.watching, Some(10));
     assert!(miner.channels[0].beacon_url.is_none());
+    assert!(miner.streamers[1].beacon_url.is_none());
     assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 13);
     pool.close().await;
 }

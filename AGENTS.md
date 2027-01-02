@@ -424,8 +424,9 @@ embed it and run without a build tool/runtime companion. Production builds never
   never confirm or estimate minutes, accelerate beacon/progress polling or imply claim success.
   Confirm via PubSub or CurrentDrop, distinguish
   estimates, and recover at 15 unconfirmed estimates. Only currently eligible drop progress
-  suppresses fallback. Failed/unacknowledged beacons invalidate the owned channel's cached
-  address. Three consecutive current-stream watch failures renew the network generation;
+  suppresses fallback. Keep the beacon address in sync across Drops and saved streamer
+  rows for the same broadcaster and broadcast, including when a failed or unacknowledged
+  beacon invalidates it. Three consecutive current-stream watch failures renew the network generation;
   successful acknowledgements reset this count. Automatic selection then avoids that stream
   for ten minutes, across the renewal: it ranks the remaining eligible streams normally,
   keeps the current one among equals, and may mine a lower-priority game until the cooldown
