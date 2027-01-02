@@ -265,7 +265,8 @@ embed it and run without a build tool/runtime companion. Production builds never
   An older directory that omits a channel cannot discard its newer verification or pending
   check. Recheck Drops eligibility when a saved check finds a new broadcast or game.
   Refresh discovery for potential matches outside the directory. Keep the last known
-  game through title edits and missing saved-stream metadata.
+  game through title edits and missing saved-stream metadata. Only a response that
+  reports a game updates the time of the last category observation for that broadcast.
   Deduplicate IDs and cap subscriptions and published rows at 199, keeping the active
   watch and ranked directory first. Check all saved identities even outside the topic limit.
   Resolve StreamInfo in batches of 20 with a 30-second timeout. Recheck every five
@@ -366,8 +367,9 @@ embed it and run without a build tool/runtime companion. Production builds never
 - Unknown linkage is null and unknown progress has no confirmed timestamp. Infer claims from
   awards only when every benefit has evidence in the drop's time window and no explicit
   account record contradicts it.
-- Special Events (`509663`) and IRL (`509672`) cross categories only with a nonempty enabled
-  actual ACL. Automatic drops need matching category and drops-enabled status; all need live
+- Special Events (`509663`) and IRL (`509672`) can bypass category and Drops status checks
+  only for a channel on the campaign's nonempty enabled ACL. Otherwise automatic Drops
+  require a matching category and Drops-enabled status. All need live
   channels and eligible rewards from selected games, opted-in types or a reward target.
   Offline/ineligible streams yield even at tied fallback priority. Preserve nullable viewer
   counts and the watching row during rebuilds.
