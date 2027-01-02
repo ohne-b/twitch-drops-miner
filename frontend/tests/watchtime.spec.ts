@@ -21,17 +21,17 @@ for (const width of [1440, 320]) {
       expect((await request.post('/api/settings', { headers, data })).ok()).toBe(true);
     await save({ streamers_to_watch: [pinecrest, northwind, harbor] });
     await page.goto('/');
-    const mode = page.getByRole('group', { name: 'Mining mode' });
-    await expect(mode.getByRole('button')).toHaveText(['Drops', 'Watchtime']);
-    const drops = mode.getByRole('button', { name: 'Drops', exact: true });
-    await expect(drops).toHaveAttribute('aria-pressed', 'true');
+    const views = page.getByRole('navigation', { name: 'Mining views' });
+    await expect(views.getByRole('link')).toHaveText(['Drops', 'Watchtime']);
+    const drops = views.getByRole('link', { name: 'Drops', exact: true });
+    await expect(drops).toHaveAttribute('aria-current', 'page');
     await expect(page).toHaveTitle('70% Rust - Drops Miner');
     await save({ games_to_watch: [] });
     const watching = page.getByRole('region', { name: 'Now watching' });
     await expect(watching.getByRole('link')).toHaveText('Northwind');
     await expect(watching.getByText('Watchtime')).toBeVisible();
     await expect(watching.getByRole('progressbar')).toHaveCount(0);
-    await expect(drops).toHaveAttribute('aria-pressed', 'true');
+    await expect(drops).toHaveAttribute('aria-current', 'page');
     await expect(page.getByRole('heading', { name: 'Up next' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Channels' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Mine channel' })).toBeEnabled();
@@ -73,6 +73,9 @@ for (const width of [1440, 320]) {
     await page.getByRole('link', { name: 'Edit', exact: true }).click();
     const name = 'Watch saved streamers when idle';
     const control = page.getByRole('checkbox', { name });
+    const mode = page.getByRole('combobox', { name: 'Mining mode', exact: true });
+    await expect(mode).toHaveValue('drops');
+    await expect(mode.getByRole('option')).toHaveText(['Drops', 'Watchtime']);
     await expect(control).toBeChecked();
     await page.getByRole('button', { name: name + ' help' }).click();
     await expect(page.getByRole('note', { name: name + ' help' })).toContainText('Watchtime list');
@@ -87,12 +90,31 @@ for (const width of [1440, 320]) {
     await expect(control).not.toBeChecked();
     await page.getByRole('link', { name: 'Back to mining' }).click();
     await expect(page).toHaveTitle('Idle - Drops Miner');
-    const mode = page.getByRole('group', { name: 'Mining mode' });
-    await mode.getByRole('button', { name: 'Watchtime' }).click();
-    await expect(page).toHaveTitle('Watching Harbor - Drops Miner');
-    await mode.getByRole('button', { name: 'Drops' }).click();
+    const views = page.getByRole('navigation', { name: 'Mining views' });
+    const watchtime = views.getByRole('link', { name: 'Watchtime' });
+    await watchtime.click();
+    await expect(page.getByText(/Idle watching is off/)).toBeVisible();
     await expect(page).toHaveTitle('Idle - Drops Miner');
-    await page.getByRole('link', { name: 'Edit', exact: true }).click();
+    const edit = page.getByRole('link', { name: 'Edit', exact: true });
+    await edit.click();
+    await mode.selectOption('watchtime');
+    await expect(control).toBeDisabled();
+    await expect.poll(settings).toMatchObject({
+      mining_mode: 'watchtime',
+      watchtime_fallback: false,
+      streamers_to_watch: streamers,
+    });
+    await page.getByRole('link', { name: 'Back to mining' }).click();
+    await expect(watchtime).toHaveAttribute('aria-current', 'page');
+    await expect(edit).toBeFocused();
+    await expect(page).toHaveTitle('Watching Harbor - Drops Miner');
+    await views.getByRole('link', { name: 'Drops' }).click();
+    await expect(page.getByText('This account is set to Watchtime only.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Mine channel' })).toHaveCount(0);
+    await expect(page).toHaveTitle('Watching Harbor - Drops Miner');
+    await page.getByRole('link', { name: 'Mining preferences' }).click();
+    await mode.selectOption('drops');
+    await expect(control).not.toBeChecked();
     await control.check();
     await expect.poll(settings).toMatchObject({ mining_mode: 'drops', watchtime_fallback: true });
     await page.getByRole('link', { name: 'Back to mining' }).click();
@@ -122,21 +144,21 @@ for (const width of [1440, 320]) {
       return route.fulfill({ json });
     });
     await page.goto('/');
-    const mode = page.getByRole('group', { name: 'Mining mode' });
-    const drops = mode.getByRole('button', { name: 'Drops', exact: true });
-    const watchtime = mode.getByRole('button', { name: 'Watchtime', exact: true });
+    const views = page.getByRole('navigation', { name: 'Mining views' });
+    const drops = views.getByRole('link', { name: 'Drops', exact: true });
+    const watchtime = views.getByRole('link', { name: 'Watchtime', exact: true });
     const add = page.getByRole('button', { name: 'Add streamer', exact: true });
     const picker = page.getByRole('dialog', { name: 'Add streamer' });
     const input = picker.getByRole('combobox');
     const list = page.getByRole('list', { name: 'Streamer priorities' });
     const watching = page.getByRole('region', { name: 'Now watching' }).getByRole('link');
     const settings = async () => (await request.get('/api/settings')).json();
-    await expect(drops).toHaveAttribute('aria-pressed', 'true');
+    await expect(drops).toHaveAttribute('aria-current', 'page');
     if (width === 320) {
-      expect((await mode.boundingBox())!.height).toBeLessThanOrEqual(36);
-      for (const button of [drops, watchtime]) {
+      expect((await views.boundingBox())!.height).toBeLessThanOrEqual(36);
+      for (const link of [drops, watchtime]) {
         expect(
-          await button.evaluate((element) => {
+          await link.evaluate((element) => {
             const box = element.getBoundingClientRect();
             const x = box.left + box.width / 2;
             const middle = box.top + box.height / 2;
@@ -150,9 +172,20 @@ for (const width of [1440, 320]) {
     await page.getByRole('button', { name: 'Watch harbor', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Return to Auto Mode' })).toBeVisible();
     await watchtime.click();
-    await expect(watchtime).toHaveAttribute('aria-pressed', 'true');
+    await expect(watchtime).toHaveAttribute('aria-current', 'page');
     await expect(page.getByText('No streamers added yet.')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Up next' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Return to Auto Mode' })).toBeVisible();
+    expect((await settings()).mining_mode).toBe('drops');
+    const mode = page.getByRole('combobox', { name: 'Mining mode', exact: true });
+    await page.getByRole('link', { name: 'Edit', exact: true }).click();
+    await mode.selectOption('watchtime');
+    await expect
+      .poll(settings)
+      .toMatchObject({ mining_mode: 'watchtime', watchtime_fallback: true });
+    await page.getByRole('link', { name: 'Back to mining' }).click();
+    await expect(page.getByText('Add a streamer to start watching')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Return to Auto Mode' })).toHaveCount(0);
     await expect(page.getByRole('progressbar')).toHaveCount(0);
     await add.click();
     await expect(input).toBeFocused();
@@ -200,6 +233,11 @@ for (const width of [1440, 320]) {
     await list.getByRole('button', { name: 'Remove Harbor' }).click();
     await expect(watching).toHaveText('Northwind');
     await drops.click();
+    await expect(watching).toHaveText('Northwind');
+    await page.getByRole('link', { name: 'Mining preferences' }).click();
+    await mode.selectOption('drops');
+    await expect.poll(settings).toMatchObject({ mining_mode: 'drops', watchtime_fallback: true });
+    await page.getByRole('link', { name: 'Back to mining' }).click();
     await expect(page.getByRole('heading', { name: 'Up next' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Return to Auto Mode' })).toHaveCount(0);
     await expect(page).toHaveTitle('70% Rust - Drops Miner');
@@ -225,7 +263,7 @@ test('dragged streamer priorities survive a save conflict and retry', async ({ p
       })
     ).ok(),
   ).toBe(true);
-  await page.goto('/');
+  await page.goto('/?tab=watchtime');
   await expect(page).toHaveTitle('Watching Northwind - Drops Miner');
   await page.route('**/api/accounts/primary/settings', (route) =>
     route.fulfill({ status: 409, json: { detail: 'settings_conflict' } }),

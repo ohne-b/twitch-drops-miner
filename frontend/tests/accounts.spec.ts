@@ -308,22 +308,31 @@ test('switching accounts preserves each mining mode and streamer list', async ({
     ).ok(),
   ).toBe(true);
   await page.goto('/');
-  const modes = page.getByRole('group', { name: 'Mining mode' });
-  const drops = modes.getByRole('button', { name: 'Drops', exact: true });
-  const watchtime = modes.getByRole('button', { name: 'Watchtime', exact: true });
-  await expect(drops).toHaveAttribute('aria-pressed', 'true');
+  const views = page.getByRole('navigation', { name: 'Mining views' });
+  const drops = views.getByRole('link', { name: 'Drops', exact: true });
+  const watchtime = views.getByRole('link', { name: 'Watchtime', exact: true });
+  await expect(drops).toHaveAttribute('aria-current', 'page');
   await switchTo(page, 'Account 2');
-  await expect(watchtime).toHaveAttribute('aria-pressed', 'true');
+  await expect(drops).toHaveAttribute('aria-current', 'page');
   await expect(page).toHaveTitle('Account 2 - Watching Harbor - Drops Miner');
-  await switchTo(page, 'Twitch 123456');
-  await expect(drops).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('This account is set to Watchtime only.')).toBeVisible();
   await watchtime.click();
+  await expect(page.getByRole('list', { name: 'Streamer priorities' })).toContainText('Harbor');
+  await switchTo(page, 'Twitch 123456');
+  await expect(watchtime).toHaveAttribute('aria-current', 'page');
   await expect(page.getByText('No streamers added yet.')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Now mining' })).toBeVisible();
   await switchTo(page, 'Account 2');
+  await expect(watchtime).toHaveAttribute('aria-current', 'page');
   await expect(page).toHaveTitle('Account 2 - Watching Harbor - Drops Miner');
-  await expect.poll(async () => (await settings(request, 'primary')).mining_mode).toBe('watchtime');
-  expect((await settings(request, 'primary')).streamers_to_watch).toEqual([]);
-  expect((await settings(request, second)).streamers_to_watch).toEqual([streamer]);
+  expect(await settings(request, 'primary')).toMatchObject({
+    mining_mode: 'drops',
+    streamers_to_watch: [],
+  });
+  expect(await settings(request, second)).toMatchObject({
+    mining_mode: 'watchtime',
+    streamers_to_watch: [streamer],
+  });
 });
 
 test('mobile account switching restores the content and campaign list scroll positions', async ({
