@@ -195,9 +195,11 @@ impl Mining {
     }
 
     pub(super) fn confirm(&mut self, id: &str, minutes: u32, settings: &Settings) -> bool {
-        let eligible = self
+        // A successor can finish before its prerequisite claim arrives. Match
+        // the watch before completion removes the reward from consideration.
+        let matched_watch = self
             .watching
-            .is_some_and(|channel| self.progress_eligible(id, channel, settings));
+            .is_some_and(|channel| self.matching_drop(id, channel, settings).is_some());
         let truncated = self.discovery_may_be_truncated();
         if let Some((campaign, index)) = self
             .campaigns
@@ -244,7 +246,7 @@ impl Mining {
                 .and_then(|channel| self.reported_drop(id, channel, settings));
             let blocked = reported.is_some_and(|(c, d)| !c.prerequisites_met(d));
             let new_report = reported.is_some() && (advanced || self.last_progress.is_none());
-            let completed_here = completed && eligible;
+            let completed_here = completed && matched_watch;
             // A parallel reward can finish without replacing the displayed reward
             // or postponing its next poll. Older replies are still obsolete.
             if new_report || completed_here {
@@ -301,6 +303,17 @@ impl Mining {
         channel: u64,
         settings: &Settings,
     ) -> Option<(&Campaign, &Drop)> {
+        // Actual successor progress can precede local prerequisite claim evidence.
+        self.matching_drop(id, channel, settings)
+            .filter(|(c, d)| d.confirmed_minutes > 0 || c.prerequisites_met(d))
+    }
+
+    fn matching_drop(
+        &self,
+        id: &str,
+        channel: u64,
+        settings: &Settings,
+    ) -> Option<(&Campaign, &Drop)> {
         let now = Utc::now();
         if settings.watchtime() || self.watch_source == Source::Streamers {
             return None;
@@ -322,8 +335,6 @@ impl Mining {
                                 c.prerequisites_met(d)
                             } else {
                                 c.mining_policy(settings, now).mineable.contains(id)
-                            // Actual successor progress can precede local prerequisite claim evidence.
-                            && (c.prerequisites_met(d) || d.confirmed_minutes > 0)
                             }
                     })
                     .map(|d| (c, d))

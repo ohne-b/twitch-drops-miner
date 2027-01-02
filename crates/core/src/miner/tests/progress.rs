@@ -623,6 +623,46 @@ async fn duplicate_disputed_minutes_above_the_requirement_leave_fresh_polls_inta
 }
 
 #[tokio::test(start_paused = true)]
+async fn successor_completion_retires_older_polls_before_prerequisite_claim_evidence() {
+    let server = MockServer::start().await;
+    for previous in [59, 0] {
+        let (_dir, mut miner, _, mut pool) = miner(&server).await;
+        let settings = fallback::with_streamers(&mut miner, &pool).await;
+        add_successor(&mut miner);
+        miner.confirm("drop-one", 60, &settings);
+        let mut other =
+            Campaign::parse(&campaign_json("other"), &HashMap::new(), Utc::now()).unwrap();
+        other.drops[0].estimated_minutes = MAX_ESTIMATED_MINUTES - 1;
+        miner.campaigns.push(other);
+        if previous > 0 {
+            miner.confirm("next", previous, &settings);
+            assert_eq!(
+                miner.active_drop(&settings, Utc::now()).unwrap().1.id,
+                "next"
+            );
+        }
+        assert!(!miner.progress_eligible("next", 10, &settings));
+        let requested_at = Instant::now();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        miner.confirm("next", 60, &settings);
+        assert!(!miner.campaigns[0].drops[0].claimed);
+        assert_eq!(miner.campaigns[0].drops[1].confirmed_minutes, 60);
+        assert!(!miner.apply_poll(10, requested_at, None, &settings, Instant::now()));
+        miner.reselect(&settings).await;
+        assert_eq!(miner.watching, Some(10));
+        assert_eq!(
+            miner.active_drop(&settings, Utc::now()).unwrap().1.id,
+            "drop-other"
+        );
+        assert_eq!(
+            miner.campaigns[1].drops[0].estimated_minutes,
+            MAX_ESTIMATED_MINUTES - 1
+        );
+        pool.close().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn parallel_completion_retires_old_polls_without_changing_the_active_reward() {
     let server = MockServer::start().await;
     let (_dir, mut miner, _, mut pool) = miner(&server).await;
