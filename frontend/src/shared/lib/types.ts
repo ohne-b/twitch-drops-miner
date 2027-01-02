@@ -97,7 +97,8 @@ export interface Settings {
   game_metadata: GameMetadata[];
   revision?: string;
   games_to_watch: string[];
-  mining_mode: 'hybrid' | 'drops' | 'watchtime';
+  mining_mode: 'drops' | 'watchtime';
+  watchtime_fallback: boolean;
   streamers_to_watch: Streamer[];
   mining_paused: boolean;
   auto_claim_drops: boolean;

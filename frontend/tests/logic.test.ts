@@ -15,35 +15,32 @@ const snapshot: Snapshot = {
     progress_time_format: 'minutes',
   },
 };
-it.each(['hybrid', 'watchtime'] as const)(
-  'waits for the worker publication when a %s mode response arrives first',
-  (mode) => {
-    const current = reducer(initialState, {
-      type: 'snapshot',
-      value: { ...snapshot, protocol: 2, instance: 'miner', revision: 1 },
-    });
-    const saved = { ...snapshot.settings, mining_mode: mode, revision: 'new' };
-    const reply = reducer(current, {
-      type: 'settings',
-      settings: saved,
-      revision: snapshot.settings.revision,
-    });
-    expect(reply).toBe(current);
-    const published = reducer(reply, {
-      type: 'patch',
-      value: {
-        protocol: 2,
-        instance: 'miner',
-        base_revision: 1,
-        revision: 2,
-        changes: { settings: saved, current_drop: null, channels: [] },
-      },
-    });
-    expect(published.data?.settings.mining_mode).toBe(mode);
-    expect(published.data?.current_drop).toBeNull();
-    expect(published.data?.channels).toEqual([]);
-  },
-);
+it('waits for the worker publication when a mode change response arrives first', () => {
+  const current = reducer(initialState, {
+    type: 'snapshot',
+    value: { ...snapshot, protocol: 2, instance: 'miner', revision: 1 },
+  });
+  const saved = { ...snapshot.settings, mining_mode: 'watchtime' as const, revision: 'new' };
+  const reply = reducer(current, {
+    type: 'settings',
+    settings: saved,
+    revision: snapshot.settings.revision,
+  });
+  expect(reply).toBe(current);
+  const published = reducer(reply, {
+    type: 'patch',
+    value: {
+      protocol: 2,
+      instance: 'miner',
+      base_revision: 1,
+      revision: 2,
+      changes: { settings: saved, current_drop: null, channels: [] },
+    },
+  });
+  expect(published.data?.settings.mining_mode).toBe('watchtime');
+  expect(published.data?.current_drop).toBeNull();
+  expect(published.data?.channels).toEqual([]);
+});
 it('orders active confirmed progress before other available campaigns', () => {
   const progress = snapshot.campaigns[0]!;
   const untouched = {

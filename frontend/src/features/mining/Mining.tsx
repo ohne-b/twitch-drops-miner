@@ -1,5 +1,5 @@
 import { Link } from '../../app/accountNavigation';
-import Watchtime, { ChannelPanel, WatchtimeDetails } from './Watchtime';
+import Watchtime, { WatchingStreamer } from './Watchtime';
 import MiningPreferences from './MiningPreferences';
 import UpNext, { type useUpNextState } from './UpNext';
 import ChannelPicker from './ChannelPicker';
@@ -58,24 +58,24 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
     />
   );
   // Wait for the settings acknowledgement before replacing the active mode.
-  const mode = data.settings.mining_mode ?? 'hybrid';
-  const switching = !!autosave.draft && (autosave.draft.mining_mode ?? 'hybrid') !== mode;
+  const mode = data.settings.mining_mode ?? 'drops';
+  const switching = !!autosave.draft && autosave.draft.mining_mode !== data.settings.mining_mode;
   return (
     <div className="mining-workspace flex flex-col gap-5 xl:min-h-0 xl:flex-1">
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-2 sm:gap-x-4">
+      <header className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 sm:gap-x-4">
         <h1 className="text-[22px] font-semibold">{t('mining')}</h1>
         <div
           role="group"
           aria-label={t('mining_mode')}
-          className="me-auto flex rounded-md border border-divider bg-surface p-0.5 max-[380px]:order-last max-[380px]:basis-full"
+          className="me-auto flex rounded-md border border-divider bg-surface p-0.5"
         >
-          {(['hybrid', 'drops', 'watchtime'] as const).map((value) => (
+          {(['drops', 'watchtime'] as const).map((value) => (
             <button
               key={value}
               type="button"
               aria-pressed={mode === value}
               disabled={!connected || (switching && !autosave.error)}
-              className="mining-option max-[380px]:grow sm:px-3"
+              className="relative min-h-7 rounded border border-transparent px-2 text-[13px] font-medium text-muted transition-colors before:absolute before:inset-x-0 before:-inset-y-[9px] hover:text-soft aria-pressed:bg-hover aria-pressed:text-text sm:px-3 md:min-h-[30px] md:before:hidden"
               onClick={() => {
                 if (value !== mode || switching) autosave.change('mining_mode', value);
               }}
@@ -89,13 +89,7 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
       {mode === 'watchtime' ? (
         <Watchtime paused={paused} pauseButton={pauseButton} />
       ) : (
-        <Drops
-          key={mode}
-          upNext={upNext}
-          editLink={editLink}
-          paused={paused}
-          pauseButton={pauseButton}
-        />
+        <Drops upNext={upNext} editLink={editLink} paused={paused} pauseButton={pauseButton} />
       )}
     </div>
   );
@@ -133,7 +127,7 @@ function Drops({
   const [enterChannel, setEnterChannel] = useState(false);
   const action = useAction();
   if (!data) return null;
-  const watchtime = data.mining?.watchtime;
+  const watchtime = data.mining?.watchtime && !paused;
   const progress = watchtime ? null : data.current_drop;
   const campaign = data.campaigns.find((item) => item.id === progress?.campaign_id);
   const reward = campaign?.drops.find((drop) => drop.id === progress?.drop_id);
@@ -207,8 +201,13 @@ function Drops({
             {pauseButton}
           </div>
         </div>
-        {watchtime ? (
-          <WatchtimeDetails paused={paused} />
+        {watchtime && (!connected || !data.login.user_id) ? (
+          <Empty
+            className="py-5"
+            title={t(connected ? 'mining_state_account_required' : 'tab_disconnected')}
+          />
+        ) : watchtime && watching ? (
+          <WatchingStreamer channel={watching} />
         ) : progress ? (
           <>
             <div className="flex items-center gap-3 md:gap-4">
@@ -299,34 +298,38 @@ function Drops({
       </section>
       {/* Long lists must not contribute to the page's intrinsic minimum height. */}
       <div className="grid gap-5 xl:min-h-[260px] xl:grid-cols-2 xl:flex-1 xl:[contain:size]">
-        <ChannelPanel
-          count={channels.length}
-          controls={
-            <>
-              {channelPages > 1 && (
-                <nav className="flex items-center gap-1" aria-label={t('channel_pages')}>
-                  <IconButton
-                    path={mdiChevronLeft}
-                    label={t('gui.history.previous')}
-                    disabled={channelPage === 0}
-                    onClick={() => setChannelPage(channelPage - 1)}
-                  />
-                  <span className="muted whitespace-nowrap tabular-nums">
-                    {channelPage + 1} / {channelPages}
-                  </span>
-                  <IconButton
-                    path={mdiChevronRight}
-                    label={t('gui.history.next')}
-                    disabled={channelPage + 1 >= channelPages}
-                    onClick={() => setChannelPage(channelPage + 1)}
-                  />
-                </nav>
-              )}
-              <ChannelPicker open={enterChannel} onOpenChange={setEnterChannel} action={action} />
-            </>
-          }
-          search={<Search value={search} onChange={setSearch} label={t('search_channels')} />}
-        >
+        <section className="panel order-2 flex min-h-0 flex-col overflow-hidden xl:order-1">
+          <div className="shrink-0 space-y-4 border-b border-divider p-4">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <h2 id="channels-heading" className="section-title">
+                {t('gui.channels.name')}
+              </h2>
+              <div className="flex items-center gap-3">
+                <span className="muted tabular-nums">{channels.length}</span>
+                {channelPages > 1 && (
+                  <nav className="flex items-center gap-1" aria-label={t('channel_pages')}>
+                    <IconButton
+                      path={mdiChevronLeft}
+                      label={t('gui.history.previous')}
+                      disabled={channelPage === 0}
+                      onClick={() => setChannelPage(channelPage - 1)}
+                    />
+                    <span className="muted whitespace-nowrap tabular-nums">
+                      {channelPage + 1} / {channelPages}
+                    </span>
+                    <IconButton
+                      path={mdiChevronRight}
+                      label={t('gui.history.next')}
+                      disabled={channelPage + 1 >= channelPages}
+                      onClick={() => setChannelPage(channelPage + 1)}
+                    />
+                  </nav>
+                )}
+                <ChannelPicker open={enterChannel} onOpenChange={setEnterChannel} action={action} />
+              </div>
+            </div>
+            <Search value={search} onChange={setSearch} label={t('search_channels')} />
+          </div>
           <div
             id="channels-list"
             ref={channelList}
@@ -377,7 +380,7 @@ function Drops({
               <Empty title={t(search ? 'no_matches' : 'gui.channels.no_channels')} />
             )}
           </div>
-        </ChannelPanel>
+        </section>
         <section className="panel order-1 flex min-h-0 flex-col overflow-hidden xl:order-2">
           <div className="flex shrink-0 items-center justify-between border-b border-divider p-4">
             <h2 id="up-next-heading" className="section-title">
