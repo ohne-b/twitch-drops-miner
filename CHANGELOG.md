@@ -10,7 +10,7 @@
 - retry the original failed bulk action and ask again before linking saved rewards if you closed the sign-in dialog ([#156](https://github.com/ohne-b/twitch-drops-miner/pull/156))
 - prevent stale dashboard updates after reconnecting and cancel pending manual channel selections when clearing the cache ([#157](https://github.com/ohne-b/twitch-drops-miner/pull/157))
 
-Before downgrading to v2.6.0, switch any account using Smart priority to “Default (manual order)”. v2.6.0 cannot load settings saved with Smart priority.
+Before downgrading to v2.6.0, back up your settings and switch any account using Smart priority to “Default (manual order)”. v2.6.0 cannot load Smart priority. Saving preferences there discards your Watchtime list and reward target.
 
 ## [v2.6.0](https://github.com/ohne-b/twitch-drops-miner/releases/tag/v2.6.0) — 2026-12-21
 
