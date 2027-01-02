@@ -582,30 +582,67 @@ async fn inventory_refresh_cannot_replace_progress_confirmed_after_the_request_s
     pool.close().await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn late_poll_cannot_erase_newer_pubsub_progress() {
     let server = MockServer::start().await;
     let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
-    let settings = select(&mut miner).await;
+    select(&mut miner).await;
     let requested_at = Instant::now();
-    miner.confirm("drop-one", 31, &settings);
+    let poll = |result| Job::Poll {
+        requested_at,
+        channel: 10,
+        result,
+    };
+    miner
+        .complete(poll(Err(TwitchError::Network)), &pool)
+        .await
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    miner
+        .event(Event::Progress {
+            id: "drop-one".into(),
+            minutes: 31,
+        })
+        .await
+        .unwrap();
+    let retry = miner.next_retry;
+    let activity = miner.app.snapshot.read().await.activity.clone();
+    let wait = Some(("previous".into(), requested_at, 0));
+    miner.claim_wait = wait.clone();
+    miner.next_watch = requested_at + WATCH_INTERVAL;
+    for result in [Err(TwitchError::Network), Ok(Some(("drop-one".into(), 12)))] {
+        miner.complete(poll(result), &pool).await.unwrap();
+        assert_eq!(miner.next_retry, retry);
+        assert_eq!(miner.app.snapshot.read().await.activity, activity);
+        assert_eq!(miner.claim_wait, wait);
+        assert_eq!(miner.next_watch, requested_at + WATCH_INTERVAL);
+        assert_eq!(miner.campaigns[0].drops[0].confirmed_minutes, 31);
+    }
+    // A fresh response still releases the claim wait and recovers the error.
     miner
         .complete(
             Job::Poll {
-                requested_at,
+                requested_at: Instant::now(),
                 channel: 10,
-                result: Ok(Some(("drop-one".into(), 12))),
+                result: Ok(None),
             },
             &pool,
         )
         .await
         .unwrap();
-    let minutes = miner.campaigns[0].drops[0].confirmed_minutes;
-    pool.close().await;
-    assert_eq!(
-        minutes, 31,
-        "poll begun before PubSub confirmation must not replace it"
+    assert!(miner.claim_wait.is_none());
+    assert!(miner.next_watch <= Instant::now());
+    assert!(
+        miner
+            .app
+            .snapshot
+            .read()
+            .await
+            .activity
+            .iter()
+            .any(|entry| entry.recovered && entry.channel_id == Some(10))
     );
+    pool.close().await;
 }
 
 #[tokio::test]

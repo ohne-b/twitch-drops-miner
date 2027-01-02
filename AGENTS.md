@@ -253,8 +253,10 @@ embed it and run without a build tool/runtime companion. Production builds never
   Changing the saved mode ends pending and active manual selections. Returning to Drops
   restores game-based discovery. Carry an in-memory mode revision through saves, manual commands,
   publication and network renewal so even a coalesced round trip ends prior selections.
-  Cancel obsolete channel reads and progress polls on mode changes. Saved-list edits
-  cancel only saved streamer reads. Discard late results, preserving accepted claims.
+  Cancel obsolete channel reads and progress polls on mode changes. Check the saved
+  mode revision before applying a poll even if the worker has yet to process the change.
+  Saved-list edits cancel only saved streamer reads. Discard late results, preserving
+  accepted claims.
 - Save only bounded, unique Twitch IDs, logins and display names from search, up to the
   existing 199-channel limit. Check IDs on live resolution so a reassigned login cannot
   redirect a watch. When using the saved list, subscribe to offline channels too.
@@ -458,7 +460,8 @@ embed it and run without a build tool/runtime companion. Production builds never
   evidence arrives. The automatic Mining card prefers current eligible Twitch reports;
   reported successor progress may display before prerequisite claim reconciliation, without
   granting watch eligibility. Validate CurrentDrop's returned channel and reject polls older
-  than the current watch, stream/account refresh or accepted progress. Unrelated/regressive
+  than the current watch, stream/account refresh or accepted progress. Discard these
+  replies before changing claim waits, retry timing or Activity. Unrelated/regressive
   progress must not restore an old card; duplicate PubSub progress cannot displace a reported
   successor or postpone polling. Stream replacements fence old polls even on the same channel.
   A null CurrentDrop session or the empty object (explicit null channel/game, empty drop ID,

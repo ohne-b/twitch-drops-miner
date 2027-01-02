@@ -527,24 +527,23 @@ impl Mining {
             || requested_at < self.progress_started
             || requested_at < self.last_inventory
             || self
+                .last_progress
+                .as_ref()
+                .is_some_and(|(_, at)| *at > requested_at)
+            || self
                 .channel_events
                 .get(&channel)
                 .is_some_and(|at| *at > requested_at)
         {
             return false;
         }
-        let newer_progress = self
-            .last_progress
-            .as_ref()
-            .is_some_and(|(_, at)| *at > requested_at);
-        let confirmed = newer_progress
-            || current.is_some_and(|(id, minutes)| {
-                let accepted = self.confirm(id, *minutes, settings);
-                if accepted && self.reported_drop(id, channel, settings).is_some() {
-                    self.last_progress = Some((id.clone(), now));
-                }
-                accepted && self.progress_eligible(id, channel, settings)
-            });
+        let confirmed = current.is_some_and(|(id, minutes)| {
+            let accepted = self.confirm(id, *minutes, settings);
+            if accepted && self.reported_drop(id, channel, settings).is_some() {
+                self.last_progress = Some((id.clone(), now));
+            }
+            accepted && self.progress_eligible(id, channel, settings)
+        });
         if let Some((claimed, _, attempts)) = self.claim_wait.take() {
             if current.is_some_and(|(id, _)| id == &claimed) && attempts < 7 {
                 self.claim_wait = Some((claimed, now + Duration::from_secs(2), attempts + 1));
