@@ -370,6 +370,10 @@ impl Channel {
         self.broadcast_id.is_some()
     }
 
+    pub(crate) fn game_id(&self) -> Option<u64> {
+        self.game.as_ref().map(|game| game.id)
+    }
+
     pub fn view(&self, watching: Option<u64>, campaigns: &[Campaign]) -> ChannelView {
         ChannelView {
             id: self.identity.id,
@@ -377,7 +381,7 @@ impl Channel {
             name: self.identity.name.clone(),
             avatar_url: self.avatar_url.clone(),
             game: self.game.as_ref().map(|g| g.name.clone()),
-            game_id: self.game.as_ref().map(|g| g.id),
+            game_id: self.game_id(),
             game_icon: self.game.as_ref().and_then(|game| {
                 std::iter::once(game)
                     .chain(campaigns.iter().map(|campaign| &campaign.game))

@@ -4,6 +4,14 @@ use crate::twitch::channels::MAX_CHANNELS;
 pub(super) struct BroadcastCheck {
     at: Instant,
     broadcast_id: Option<String>,
+    game_id: Option<u64>,
+}
+
+impl BroadcastCheck {
+    fn matches(&self, channel: &Channel) -> bool {
+        self.broadcast_id == channel.broadcast_id
+            && (self.game_id.is_none() || self.game_id == channel.game_id())
+    }
 }
 
 fn broadcast_key(channel: &Channel) -> (u64, String) {
@@ -224,14 +232,13 @@ impl Mining {
     // broadcast, ask the directory to verify Drops before changing the watch.
     fn needs_directory_check(&self, updates: &[Channel], settings: &Settings) -> bool {
         let now = Utc::now();
-        let game_id = |c: &Channel| c.game.as_ref().map(|g| g.id);
         updates.iter().any(|channel| {
             let id = channel.identity.id;
             channel.online()
                 && self.streamers.iter().any(|saved| {
                     saved.identity.id == id
                         && (saved.broadcast_id != channel.broadcast_id
-                            || game_id(saved) != game_id(channel))
+                            || saved.game_id() != channel.game_id())
                 })
                 && !self.channels.iter().any(|c| c.identity.id == id)
                 && self.campaigns.iter().any(|campaign| {
@@ -315,8 +322,8 @@ impl Mining {
     }
 
     // A broadcast can occur in both lists. Order evidence by request time,
-    // allowing older Drops metadata only for the same verified broadcast.
-    fn reconcile_broadcast(&mut self, incoming: &Channel, source: Source, at: Instant) -> bool {
+    // allowing older Drops metadata only for the same broadcast and game.
+    fn reconcile_broadcast(&mut self, incoming: &mut Channel, source: Source, at: Instant) -> bool {
         if self.streamers.is_empty() && self.broadcast_checks.is_empty() {
             return true;
         }
@@ -331,33 +338,43 @@ impl Mining {
         if let Some(newer) = self.broadcast_checks.get(&key)
             && newer.at > at
         {
-            return source == Source::Drops && newer.broadcast_id == incoming.broadcast_id;
+            return source == Source::Drops && newer.matches(incoming);
         }
         let Some(saved) = self.streamers.iter_mut().find(same_identity) else {
             return true;
         };
-        self.broadcast_checks.insert(
-            key,
-            BroadcastCheck {
-                at,
-                broadcast_id: incoming.broadcast_id.clone(),
-            },
-        );
+        let changed = saved.broadcast_id != incoming.broadcast_id;
+        if source == Source::Streamers && !changed && incoming.game.is_none() {
+            // Missing optional metadata is not evidence of a category change.
+            incoming.game.clone_from(&saved.game);
+        }
+        let check = BroadcastCheck {
+            at,
+            broadcast_id: incoming.broadcast_id.clone(),
+            game_id: incoming.game_id(),
+        };
         match source {
             Source::Drops => {
-                if saved.broadcast_id != incoming.broadcast_id {
-                    saved.broadcast_id.clone_from(&incoming.broadcast_id);
+                if changed || incoming.game.is_some() {
                     saved.game.clone_from(&incoming.game);
+                }
+                if changed {
+                    saved.broadcast_id.clone_from(&incoming.broadcast_id);
                     saved.viewers = incoming.viewers;
                     saved.beacon_url.clone_from(&incoming.beacon_url);
                 }
             }
             Source::Streamers => {
                 if let Some(listed) = self.channels.iter_mut().find(same_identity)
-                    && listed.broadcast_id != incoming.broadcast_id
+                    && !check.matches(listed)
                 {
                     // A StreamInfo-only answer cannot certify Drops eligibility.
-                    *listed = Channel::offline(listed.identity.clone(), listed.acl_based);
+                    if listed.broadcast_id == incoming.broadcast_id {
+                        listed.game.clone_from(&incoming.game);
+                        listed.drops_enabled = false;
+                    } else {
+                        *listed = Channel::offline(listed.identity.clone(), listed.acl_based);
+                    }
                     if incoming.online() {
                         // An older in-flight update must not consume this refresh.
                         self.refresh_channels
@@ -368,6 +385,7 @@ impl Mining {
                 }
             }
         }
+        self.broadcast_checks.insert(key, check);
         true
     }
 

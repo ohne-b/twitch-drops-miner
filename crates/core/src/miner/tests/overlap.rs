@@ -310,3 +310,69 @@ async fn empty_directory_cannot_erase_a_newer_stream_up_or_its_eligibility_check
         pool.close().await;
     }
 }
+
+#[tokio::test]
+async fn saved_game_change_fences_older_drops_metadata_on_the_same_broadcast() {
+    for listed in [true, false] {
+        let server = MockServer::start().await;
+        let (_dir, mut miner, _, mut pool) = miner(&server).await;
+        let settings = with_streamers(&mut miner, &pool).await;
+        let old = miner.channels[0].clone();
+        if !listed {
+            miner.replace_channels(vec![], Instant::now(), &pool);
+        }
+        let earlier = Instant::now();
+        let later = earlier + Duration::from_millis(1);
+        let mut changed = miner.streamers[1].clone();
+        changed.game = Some(Game::parse(&json!({"id":"2","name":"Other"})).unwrap());
+        miner.refresh_streamers.insert(10, later);
+        miner.update_channels(vec![changed], later, Source::Streamers, &settings);
+        miner.reselect(&settings).await;
+        assert_eq!(miner.watching, Some(20));
+        assert!(miner.active_drop(&settings, Utc::now()).is_none());
+
+        miner.replace_channels(vec![old.clone()], earlier, &pool);
+        miner.reselect(&settings).await;
+        assert_eq!(miner.watching, Some(20));
+        assert!(miner.refresh_channels.contains_key(&10));
+        miner.update_channels(
+            vec![old],
+            later + Duration::from_secs(1),
+            Source::Drops,
+            &settings,
+        );
+        miner.reselect(&settings).await;
+        assert_eq!(miner.watching, Some(10));
+        assert!(miner.watch_source == Source::Drops);
+        assert_eq!(miner.streamers[1].game_id(), Some(1));
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
+async fn a_saved_category_change_preserves_a_manual_watch_and_its_broadcast() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = with_streamers(&mut miner, &pool).await;
+    miner.manual = Some(ManualSelection::new(10, None));
+    let started = miner.watch_started;
+    let mut saved = miner.streamers[1].clone();
+    for game in [
+        Some(Game::parse(&json!({"id":"2","name":"Other"})).unwrap()),
+        None,
+    ] {
+        saved.game = game;
+        let now = Instant::now();
+        miner.refresh_streamers.insert(10, now);
+        miner.update_channels(vec![saved.clone()], now, Source::Streamers, &settings);
+        miner.reselect(&settings).await;
+        let watched = miner.watch_channel(&settings).unwrap();
+        assert_eq!(watched.identity.id, 10);
+        assert_eq!(watched.game_id(), Some(2));
+        assert_eq!(miner.streamers[1].game_id(), Some(2));
+        assert!(!watched.drops_enabled);
+        assert_eq!(miner.watch_started, started);
+        assert!(miner.refresh_channels.contains_key(&10));
+    }
+    pool.close().await;
+}
