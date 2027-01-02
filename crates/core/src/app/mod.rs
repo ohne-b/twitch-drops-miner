@@ -346,6 +346,11 @@ impl Application {
         let previous = &state.settings.values;
         let switching = previous.mining_mode != next.mining_mode;
         let edited = previous.saved_streamers() != next.saved_streamers();
+        // A saved resume is a request. Only the worker can publish an active
+        // watch, even when both saves arrive before it observes the pause.
+        if previous.mining_paused != next.mining_paused && state.login.user_id.is_some() {
+            state.mining.state = MiningState::Paused;
+        }
         if switching || edited {
             // Publish the saved mode without showing a watch from the old selection
             // while the worker is still processing the settings command.
@@ -374,7 +379,7 @@ impl Application {
                 state.mining = MiningStatus {
                     state: if state.login.user_id.is_none() {
                         MiningState::AccountRequired
-                    } else if next.mining_paused {
+                    } else if next.mining_paused || state.mining.state == MiningState::Paused {
                         MiningState::Paused
                     } else {
                         MiningState::Discovering

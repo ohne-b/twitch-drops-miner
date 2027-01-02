@@ -52,6 +52,61 @@ async fn countdown_only_runs_for_known_eligible_automatic_progress() {
 }
 
 #[tokio::test]
+async fn quick_resume_waits_for_a_matching_worker_publication() {
+    use crate::{app::projection::StatePatch, dto::MiningState};
+
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _intent, mut pool) = miner(&server).await;
+    let original = select(&mut miner).await;
+    let app = miner.app.clone();
+    app.snapshot.write().await.login.user_id = Some(42);
+    app.change_settings(|_| Ok(original.clone())).await.unwrap();
+    let id = miner.campaigns[0].drops[0].id.clone();
+    miner.confirm(&id, 13, &original);
+    miner.publish(&original).await.unwrap();
+    let before = app.snapshot.read().await.clone();
+    assert_eq!(before.mining.state, MiningState::Watching);
+
+    // Both durable writes can publish before the worker sees either command.
+    for paused in [true, false] {
+        let update = app
+            .change_settings(|current| {
+                Ok(current
+                    .values
+                    .patched(&json!({"mining_paused":paused}))
+                    .unwrap())
+            })
+            .await
+            .unwrap();
+        let state = app.snapshot.read().await;
+        assert_eq!(state.revision, update.revision);
+        assert_eq!(state.settings.values.mining_paused, paused);
+    }
+    let current = app.settings.read().await.clone();
+    let pending = app.snapshot.read().await.clone();
+    assert_eq!(pending.mining.state, MiningState::Paused);
+    let patch = StatePatch::between(&before, &pending);
+    assert_eq!(patch.changes.mining.unwrap().state, MiningState::Paused);
+    assert_eq!(pending.current_drop, before.current_drop);
+
+    // Neither an old projection nor inventory reading the new settings before
+    // reselection can confirm a resumed watch.
+    miner.publish(&original).await.unwrap();
+    assert_eq!(app.snapshot.read().await.mining.state, MiningState::Paused);
+    miner.publish(&current).await.unwrap();
+    assert_eq!(app.snapshot.read().await.mining.state, MiningState::Paused);
+    miner.publish = false;
+    miner.reselect(&current).await;
+    assert!(miner.publish);
+    miner.publish(&current).await.unwrap();
+    let resumed = app.snapshot.read().await;
+    assert_eq!(resumed.mining.state, MiningState::Watching);
+    assert!(resumed.current_drop.as_ref().unwrap().countdown_running);
+    drop(resumed);
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn coalesced_pause_and_resume_fence_old_watch_work_before_reselection() {
     let server = MockServer::start().await;
     let (_dir, mut miner, _intent, mut pool) = miner(&server).await;

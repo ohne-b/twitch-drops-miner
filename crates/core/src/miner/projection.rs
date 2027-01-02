@@ -170,12 +170,14 @@ impl Mining {
         {
             let mut state = self.app.snapshot.write().await;
             state.campaigns = campaigns;
-            // Inventory can read a new list before the worker syncs its channels,
-            // or finish archiving after a save. Only publish a matching selection.
+            // Inventory can read new settings before reselection, or finish
+            // archiving after a save. Only publish a matching watch.
             let saved = &state.settings.values;
             if self.mode == settings.mining_mode
                 && self.seen.mode_revision == saved.mode_revision
                 && settings.mode_revision == saved.mode_revision
+                && self.pause_revision == saved.pause_revision
+                && settings.pause_revision == saved.pause_revision
                 && saved.mining_mode == settings.mining_mode
                 && saved.saved_streamers() == settings.saved_streamers()
                 && self.matches_streamers(saved)
