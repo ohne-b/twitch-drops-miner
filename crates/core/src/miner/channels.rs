@@ -87,8 +87,7 @@ impl Mining {
         if switched {
             self.channel_reads.cancel();
             self.channel_reads = CancellationToken::new();
-            self.poll_cancel.cancel();
-            self.poll_cancel = CancellationToken::new();
+            self.cancel_poll();
             self.mode = settings.mining_mode;
             self.seen.mode_revision = settings.mode_revision;
             self.channels.clear();

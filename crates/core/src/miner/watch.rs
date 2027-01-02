@@ -330,6 +330,7 @@ impl Mining {
         if self.paused != settings.mining_paused || self.pause_revision != settings.pause_revision {
             self.pause_revision = settings.pause_revision;
             self.cancel_watch();
+            self.cancel_poll();
             // Fence completed requests from before this pause/resume transition.
             self.watch_started = Instant::now();
             self.watch_progress = None;
@@ -430,9 +431,13 @@ impl Mining {
         self.watch_failures = 0;
     }
 
-    fn reset_progress(&mut self) {
+    pub(super) fn cancel_poll(&mut self) {
         self.poll_cancel.cancel();
         self.poll_cancel = CancellationToken::new();
+    }
+
+    fn reset_progress(&mut self) {
+        self.cancel_poll();
         self.progress_started = Instant::now();
         self.watch_progress = None;
         self.poll_at = None;
@@ -512,7 +517,7 @@ impl Mining {
         current: Option<&(String, u32)>,
         settings: &Settings,
         now: Instant,
-    ) {
+    ) -> bool {
         if self.watch_source == Source::Streamers
             || settings.watchtime()
             || self.watch_paused(settings)
@@ -525,7 +530,7 @@ impl Mining {
                 .get(&channel)
                 .is_some_and(|at| *at > requested_at)
         {
-            return;
+            return false;
         }
         let newer_progress = self
             .last_progress
@@ -557,5 +562,6 @@ impl Mining {
             }
             self.publish = true;
         }
+        true
     }
 }

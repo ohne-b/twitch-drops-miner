@@ -1,6 +1,125 @@
 use super::*;
 
 #[tokio::test]
+async fn pause_releases_the_poll_slot_without_losing_a_manual_reward() {
+    let server = MockServer::start().await;
+    for coalesced in [false, true] {
+        let (_dir, mut miner, _, mut pool) = miner(&server).await;
+        let settings = select(&mut miner).await;
+        miner.manual = Some(ManualSelection::new(10, None));
+        let now = Instant::now();
+        miner.apply_poll(10, now, Some(&("drop-one".into(), 13)), &settings, now);
+        miner.spawn(JobKind::Poll, std::future::pending());
+        let poll = miner.poll_cancel.clone();
+        let paused = settings.patched(&json!({"mining_paused":true})).unwrap();
+        if !coalesced {
+            miner.reselect(&paused).await;
+            assert!(poll.is_cancelled());
+        }
+        let resumed = paused.patched(&json!({"mining_paused":false})).unwrap();
+        *miner.app.settings.write().await = resumed.clone();
+        miner.reselect(&resumed).await;
+        assert!(poll.is_cancelled());
+        assert!(!miner.poll_cancel.is_cancelled());
+        finish_job(&mut miner, &pool).await;
+        assert!(miner.active_drop(&resumed, Utc::now()).is_some());
+        miner.schedule(&resumed).await;
+        assert!(miner.busy.contains(&JobKind::Watch));
+        miner.cancel_watch();
+        finish_job(&mut miner, &pool).await;
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
+async fn stale_polls_cannot_delay_resume_or_change_progress_activity() {
+    let server = MockServer::start().await;
+    let (_dir, mut miner, _, mut pool) = miner(&server).await;
+    let settings = select(&mut miner).await;
+    let requested_at = Instant::now();
+    let poll = |result| Job::Poll {
+        channel: 10,
+        requested_at,
+        result,
+    };
+    miner
+        .complete(poll(Err(TwitchError::Network)), &pool)
+        .await
+        .unwrap();
+    let activity = miner.app.snapshot.read().await.activity.clone();
+    assert!(
+        activity
+            .iter()
+            .any(|entry| !entry.recovered && entry.channel_id == Some(10))
+    );
+    let resumed = settings
+        .patched(&json!({"mining_paused":true}))
+        .unwrap()
+        .patched(&json!({"mining_paused":false}))
+        .unwrap();
+    *miner.app.settings.write().await = resumed.clone();
+    let retry = Instant::now();
+    miner.next_retry = retry;
+    for reselected in [false, true] {
+        if reselected {
+            miner.reselect(&resumed).await;
+        }
+        miner
+            .complete(poll(Err(TwitchError::Network)), &pool)
+            .await
+            .unwrap();
+        miner.complete(poll(Ok(None)), &pool).await.unwrap();
+        assert_eq!(miner.next_retry, retry);
+        assert_eq!(miner.app.snapshot.read().await.activity, activity);
+        for error in [TwitchError::Unauthorized, TwitchError::Cancelled] {
+            assert_eq!(miner.complete(poll(Err(error)), &pool).await, Err(error));
+        }
+    }
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn queued_polls_cannot_estimate_after_resume_but_keep_session_errors() {
+    let server = MockServer::start().await;
+    for error in [
+        None,
+        Some(TwitchError::Unauthorized),
+        Some(TwitchError::Cancelled),
+    ] {
+        let (_dir, mut miner, _, mut pool) = miner(&server).await;
+        let settings = select(&mut miner).await;
+        miner.spawn(JobKind::Poll, async move {
+            Job::Poll {
+                channel: 10,
+                requested_at: Instant::now(),
+                result: error.map_or(Ok(None), Err),
+            }
+        });
+        // A terminal response was already queued. Otherwise the task has
+        // not run yet and would timestamp an obsolete poll after resume.
+        let ready = if error.is_some() {
+            miner.jobs.join_next().await
+        } else {
+            None
+        };
+        let paused = settings.patched(&json!({"mining_paused":true})).unwrap();
+        let resumed = paused.patched(&json!({"mining_paused":false})).unwrap();
+        miner.reselect(&resumed).await;
+        *miner.app.settings.write().await = resumed;
+        let completed = match ready {
+            Some(job) => job,
+            None => miner.jobs.join_next().await.unwrap(),
+        };
+        assert_eq!(
+            miner.finish_job(completed, &pool).await,
+            error.map_or(Ok(()), Err)
+        );
+        assert_eq!(miner.campaigns[0].drops[0].estimated_minutes, 0);
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
 async fn empty_current_drop_preserves_watching_polling_and_account_evidence() {
     for manual in [false, true] {
         for claim_wait in [false, true] {

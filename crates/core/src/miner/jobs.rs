@@ -167,6 +167,14 @@ impl Mining {
             .channel_reads
             .is_some_and(|cancel| cancel.is_cancelled())
         {
+            // A completed session failure still applies after retiring a poll.
+            if let Job::Poll {
+                result: Err(error @ (TwitchError::Unauthorized | TwitchError::Cancelled)),
+                ..
+            } = job
+            {
+                return Err(error);
+            }
             return Ok(());
         }
         // A cache clear fences old reads, but never discards a durable claim receipt.
@@ -343,13 +351,18 @@ impl Mining {
                 requested_at,
                 result,
             } => {
-                self.apply_poll(
+                if let Err(error @ (TwitchError::Unauthorized | TwitchError::Cancelled)) = result {
+                    return Err(error);
+                }
+                if !self.apply_poll(
                     channel,
                     requested_at,
                     result.as_ref().ok().and_then(Option::as_ref),
                     &settings,
                     now,
-                );
+                ) {
+                    return Ok(());
+                }
                 result.map(|_| ())
             }
             Job::Claim {

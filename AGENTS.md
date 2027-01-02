@@ -799,7 +799,9 @@ embed it and run without a build tool/runtime companion. Production builds never
   instead of a separate plus button. Keep exact-name/Enter resolution and confirmation before
   saving unknown names; channel search retains its own explicit submit control.
 - Pause is a saved `mining_paused` setting, default false. It gates automatic and manual
-  watch events and progress polling, cancels an in-flight watch and fences late results.
+  watch events and progress polling. Cancel in-flight watches and progress polls on every
+  pause transition. Stale polls cannot affect estimates, retry timing or Activity. Preserve
+  completed session errors and the confirmed reward for a manual watch.
   Inventory refreshes and enabled automatic claims continue. Preserve selected games and the current
   reward; manual timers still expire. The Now mining header becomes Paused with a resume
   action beside the selection mode. Settings save failures must not pretend mining stopped.
