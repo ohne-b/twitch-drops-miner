@@ -19,6 +19,8 @@ test('Mining tabs preserve reward progress, filters and a manual timer without s
     if (request.method() === 'POST' && request.url().endsWith('/settings'))
       saves.push(request.url());
   });
+  // Older webviews support URLSearchParams without its size property.
+  await page.addInitScript(() => Reflect.deleteProperty(URLSearchParams.prototype, 'size'));
   await page.goto('/?q=harbor&channels_page=0');
   const views = page.getByRole('navigation', { name: 'Mining views' });
   const watchtime = views.getByRole('link', { name: 'Watchtime' });

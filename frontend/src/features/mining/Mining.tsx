@@ -31,7 +31,8 @@ export default function Mining({ upNext }: { upNext: ReturnType<typeof useUpNext
     const next = new URLSearchParams(params);
     view === 'watchtime' ? next.set('tab', view) : next.delete('tab');
     editing ? next.set('edit', 'priorities') : next.delete('edit');
-    return next.size ? `/?${next}` : '/';
+    const query = next.toString();
+    return query ? `/?${query}` : '/';
   }
   if (edit) return <MiningPreferences backTo={path(tab)} />;
   const preferences = path(tab, true);
