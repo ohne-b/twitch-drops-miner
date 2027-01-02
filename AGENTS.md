@@ -803,8 +803,9 @@ embed it and run without a build tool/runtime companion. Production builds never
   Inventory refreshes and enabled automatic claims continue. Preserve selected games and the current
   reward; manual timers still expire. The Now mining header becomes Paused with a resume
   action beside the selection mode. Settings save failures must not pretend mining stopped.
-  A saved resume request keeps the card and title paused, with the control busy, until the
-  worker publishes its resumed state. Never combine resumed settings with a paused subtitle.
+  An acknowledged pause freezes the countdown and updates the card, channels and title
+  even if account updates are delayed. Keep the resume control busy and the display paused
+  until the worker publishes its resumed state, including after a quick pause and resume.
   Browser titles show confirmed percentage and game, or Paused/Idle/Disconnected, separated
   from Drops Miner by a hyphen. Never use estimates or invent unknown progress.
 - Drops and Watchtime are navigation links on Mining. Keep a compact 44px touch target
@@ -813,10 +814,12 @@ embed it and run without a build tool/runtime companion. Production builds never
   and trips to Mining preferences. Only Mining preferences changes the per-account mode.
   Keep the idle checkbox beside it and retain its value while disabled in Watchtime mode.
   Settings responses include the account instance and publication revision on HTTP and
-  IPC. Use the latest acknowledged settings for subsequent edits until the feed reaches
-  that revision. Keep the opaque settings revision for conflict checks.
+  IPC. Keep the latest acknowledged settings with the account draft across account switches.
+  Use them for subsequent edits until the feed reaches that revision. Keep the opaque
+  settings revision for conflict checks.
   Publish the last mode change in `mode_revision` so a round trip between updates also
   clears obsolete manual actions. Preserve the open streamer picker, query and focus.
+  If a mode update replaces the focused Edit link, focus its replacement.
   Show the same current reward or streamer on both tabs using the published account state.
   During fallback, keep Channels and Up next available on Drops and show Now watching
   without reward progress. In Watchtime mode, link to Mining preferences from Drops
