@@ -120,11 +120,35 @@ impl Mining {
             return;
         }
         self.preserve_channel_events(&mut channels, requested_at, Source::Drops);
-        if let Some(ManualSelection { channel: id, .. }) = self.manual
-            && !channels.iter().any(|c| c.identity.id == id)
-            && let Some(current) = self.channels.iter().find(|c| c.identity.id == id)
-        {
-            channels.insert(0, current.clone());
+        // A directory can omit a channel that went live after the search
+        // started. Keep its newer verification, or the row awaiting that check.
+        let returned: HashSet<_> = channels.iter().map(|c| c.identity.id).collect();
+        for current in &self.channels {
+            let id = current.identity.id;
+            if returned.contains(&id) {
+                continue;
+            }
+            let manual = self.manual.is_some_and(|m| m.channel == id);
+            let verified = current.online()
+                && self
+                    .channel_events
+                    .get(&id)
+                    .is_some_and(|at| *at > requested_at);
+            let pending = self
+                .refresh_channels
+                .get(&id)
+                .is_some_and(|due| *due > requested_at || self.busy.contains(&JobKind::Update));
+            if !manual && !verified && !pending {
+                continue;
+            }
+            if manual || self.watching == Some(id) {
+                channels.insert(0, current.clone());
+            } else {
+                channels.push(current.clone());
+            }
+        }
+        if channels.len() > MAX_CHANNELS {
+            self.channels_dirty = true;
             channels.truncate(MAX_CHANNELS);
         }
         self.channels = channels;

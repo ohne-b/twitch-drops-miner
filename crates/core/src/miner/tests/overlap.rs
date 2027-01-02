@@ -260,3 +260,53 @@ async fn stale_saved_login_cannot_suppress_a_renamed_live_channel() {
         }
     }
 }
+
+#[tokio::test]
+async fn empty_directory_cannot_erase_a_newer_stream_up_or_its_eligibility_check() {
+    for directory_first in [true, false] {
+        let server = MockServer::start().await;
+        let (_dir, mut miner, _, mut pool) = miner(&server).await;
+        let settings = with_streamers(&mut miner, &pool).await;
+        let mut verified = miner.channels[0].clone();
+        verified.broadcast_id = Some("new-live".into());
+        miner.event(Event::Offline(10)).await.unwrap();
+        miner.reselect(&settings).await;
+        assert_eq!(miner.watching, Some(20));
+
+        let directory = Job::Channels {
+            requested_at: Instant::now(),
+            result: Ok(vec![]),
+        };
+        miner.event(Event::StreamUp(10)).await.unwrap();
+        let at = miner.refresh_streamers[&10];
+        let mut saved = verified.clone();
+        saved.drops_enabled = false;
+        miner.update_channels(vec![saved], at, Source::Streamers, &settings);
+        let update = Job::Update {
+            requested_at: at,
+            result: Ok(vec![verified]),
+        };
+        let jobs = if directory_first {
+            [directory, update]
+        } else {
+            [update, directory]
+        };
+        for job in jobs {
+            miner.complete(job, &pool).await.unwrap();
+            miner.reselect(&settings).await;
+        }
+        assert_eq!(
+            miner.watching,
+            Some(10),
+            "directory_first={directory_first}"
+        );
+        assert!(miner.watch_source == Source::Drops);
+        assert!(miner.active_drop(&settings, Utc::now()).is_some());
+
+        // A subsequent search is authoritative.
+        miner.replace_channels(vec![], at + Duration::from_secs(1), &pool);
+        miner.reselect(&settings).await;
+        assert_eq!(miner.watching, Some(20));
+        pool.close().await;
+    }
+}
